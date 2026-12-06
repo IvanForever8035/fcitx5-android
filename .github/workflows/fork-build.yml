@@ -3,6 +3,15 @@ name: Fork Build
 # Fork-specific build pipeline.
 # Kept separate from pull_request.yml so that syncing upstream stays conflict-free.
 on:
+  # Pushing to dev builds automatically with the release defaults below, so
+  # routine work needs no manual dispatch. Manual dispatch is still available
+  # for debug builds or other ABIs.
+  push:
+    branches:
+      - dev
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
   workflow_dispatch:
     inputs:
       variant:
@@ -46,8 +55,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      # Fallbacks for runs that do not provide inputs.
-      VARIANT: ${{ github.event.inputs.variant || 'debug' }}
+      # Fallbacks for runs that do not provide inputs (push builds).
+      VARIANT: ${{ github.event.inputs.variant || 'release' }}
       ABI: ${{ github.event.inputs.abi || 'arm64-v8a' }}
       BUILD_PLUGINS: ${{ github.event.inputs.build_plugins || 'false' }}
     steps:
