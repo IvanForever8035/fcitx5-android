@@ -183,103 +183,129 @@ object DataManager {
         loadedPlugins.clear()
         failedPlugins.clear()
 
-        val destDescriptorFile = File(dataDir, BuildConfig.DATA_DESCRIPTOR_NAME)
+        try {
+            val destDescriptorFile = File(dataDir, BuildConfig.DATA_DESCRIPTOR_NAME)
 
-        // load last run's data descriptor
-        val oldDescriptor = destDescriptorFile
-            .runCatching { deserializeDataDescriptor(bufferedReader().use { it.readText() }) }
-            .getOrElse { DataDescriptor("", emptyMap(), emptyMap()) }
+            // load last run's data descriptor
+            val oldDescriptor = destDescriptorFile
+                .runCatching { deserializeDataDescriptor(bufferedReader().use { it.readText() }) }
+                .getOrElse { DataDescriptor("", emptyMap(), emptyMap()) }
 
-        // load app's data descriptor
-        val mainDescriptor = appContext.assets.getDataDescriptor()
+            // load app's data descriptor
+            val mainDescriptor = appContext.assets.getDataDescriptor()
 
-        val (parsedDescriptors, failed) = detectPlugins()
-        failedPlugins.putAll(failed)
+            val (parsedDescriptors, failed) = detectPlugins()
+            failedPlugins.putAll(failed)
 
-        Timber.d("Plugins to load: $parsedDescriptors")
+            Timber.d("Plugins to load: $parsedDescriptors")
 
-        // Create an empty hierarchy
-        val newHierarchy = DataHierarchy()
-        // Always add app's first
-        newHierarchy.install(mainDescriptor, FileSource.Main)
+            // Create an empty hierarchy
+            val newHierarchy = DataHierarchy()
+            // Always add app's first
+            newHierarchy.install(mainDescriptor, FileSource.Main)
 
-        val pluginAssets = mutableMapOf<String, AssetManager>()
+            val pluginAssets = mutableMapOf<String, AssetManager>()
 
-        // Add plugin's one by one
-        for (plugin in parsedDescriptors) {
-            val pluginContext = appContext.createPackageContext(plugin.packageName, 0)
-            val assets = pluginContext.assets
-            val descriptor = runCatching { assets.getDataDescriptor() }.onFailure {
-                Timber.w("Failed to get or decode data descriptor of '${plugin.name}'")
-                Timber.w(it)
-            }.getOrNull() ?: continue
-            try {
-                newHierarchy.install(descriptor, FileSource.Plugin(plugin))
-            } catch (e: DataHierarchy.PathConflict) {
-                Timber.w("Path '${e.path}' has already been created by '${e.src}', cannot create file")
-                failedPlugins[plugin.packageName] =
-                    PluginLoadFailed.PathConflict(plugin, e.path, e.src)
-                continue
-            } catch (e: DataHierarchy.SymlinkConflict) {
-                Timber.w("Path '${e.path}' has already been created by '${e.src}', cannot create symlink")
-                failedPlugins[plugin.packageName] =
-                    PluginLoadFailed.PathConflict(plugin, e.path, e.src)
-                continue
+            // Add plugin's one by one
+            for (plugin in parsedDescriptors) {
+                val pluginContext = appContext.createPackageContext(plugin.packageName, 0)
+                val assets = pluginContext.assets
+                val descriptor = runCatching { assets.getDataDescriptor() }.onFailure {
+                    Timber.w("Failed to get or decode data descriptor of '${plugin.name}'")
+                    Timber.w(it)
+                }.getOrNull() ?: continue
+                try {
+                    newHierarchy.install(descriptor, FileSource.Plugin(plugin))
+                } catch (e: DataHierarchy.PathConflict) {
+                    Timber.w("Path '${e.path}' has already been created by '${e.src}', cannot create file")
+                    failedPlugins[plugin.packageName] =
+                        PluginLoadFailed.PathConflict(plugin, e.path, e.src)
+                    continue
+                } catch (e: DataHierarchy.SymlinkConflict) {
+                    Timber.w("Path '${e.path}' has already been created by '${e.src}', cannot create symlink")
+                    failedPlugins[plugin.packageName] =
+                        PluginLoadFailed.PathConflict(plugin, e.path, e.src)
+                    continue
+                }
+                pluginAssets[plugin.name] = assets
+                loadedPlugins.add(plugin)
+                Timber.d("Merged data hierarchy of ${plugin.name}")
             }
-            pluginAssets[plugin.name] = assets
-            loadedPlugins.add(plugin)
-            Timber.d("Merged data hierarchy of ${plugin.name}")
-        }
 
-        Timber.d("Hierarchy created")
+            Timber.d("Hierarchy created")
 
-        // Compute the difference of the created one and the old one
-        // Run actions to migrate to the new hierarchy
-        DataHierarchy.diff(oldDescriptor, newHierarchy).sortedByDescending { it.ordinal }.forEach {
-            Timber.d("Action: $it")
-            when (it) {
-                is FileAction.CreateFile -> {
-                    val assets = if (it.src is FileSource.Plugin)
-                        pluginAssets.getValue(it.src.descriptor.name)
-                    else appContext.assets
-                    assets.copyFile(it.path)
+            // Compute the difference of the created one and the old one
+            // Run actions to migrate to the new hierarchy.
+            // A failing action must not abort the whole sync: log it and continue.
+            var failedActions = 0
+            DataHierarchy.diff(oldDescriptor, newHierarchy).sortedByDescending { it.ordinal }
+                .forEach { action ->
+                    Timber.d("Action: $action")
+                    runCatching {
+                        when (action) {
+                            is FileAction.CreateFile -> {
+                                val assets = if (action.src is FileSource.Plugin)
+                                    pluginAssets.getValue(action.src.descriptor.name)
+                                else appContext.assets
+                                assets.copyFile(action.path)
+                            }
+                            is FileAction.DeleteDir -> {
+                                removePath(action.path).getOrThrow()
+                            }
+                            is FileAction.DeleteFile -> {
+                                removePath(action.path).getOrThrow()
+                            }
+                            is FileAction.UpdateFile -> {
+                                val assets = if (action.src is FileSource.Plugin)
+                                    pluginAssets.getValue(action.src.descriptor.name)
+                                else appContext.assets
+                                assets.copyFile(action.path)
+                            }
+                            is FileAction.CreateSymlink -> {
+                                removePath(action.path).getOrThrow()
+                                symlink(action.src, action.path).getOrThrow()
+                            }
+                        }
+                    }.onFailure {
+                        failedActions++
+                        Timber.e(it, "Data sync action failed: $action")
+                    }
                 }
-                is FileAction.DeleteDir -> {
-                    removePath(it.path).getOrThrow()
+            if (failedActions > 0) {
+                Timber.w("Data sync finished with $failedActions failed action(s)")
+            }
+            // save the new hierarchy as the data descriptor to be used in the next run
+            runCatching {
+                destDescriptorFile.bufferedWriter().use {
+                    it.write(serializeDataDescriptor(newHierarchy.downToDataDescriptor()))
                 }
-                is FileAction.DeleteFile -> {
-                    removePath(it.path).getOrThrow()
-                }
-                is FileAction.UpdateFile -> {
-                    val assets = if (it.src is FileSource.Plugin)
-                        pluginAssets.getValue(it.src.descriptor.name)
-                    else appContext.assets
-                    assets.copyFile(it.path)
-                }
-                is FileAction.CreateSymlink -> {
-                    removePath(it.path).getOrThrow()
-                    symlink(it.src, it.path).getOrThrow()
+            }.onFailure {
+                Timber.e(it, "Failed to write data descriptor to $destDescriptorFile")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                // remove old assets from credential encrypted storage
+                runCatching {
+                    val oldDataDir = appContext.dataDir
+                    val oldDataDescriptor = oldDataDir.resolve(BuildConfig.DATA_DESCRIPTOR_NAME)
+                    if (oldDataDescriptor.exists()) {
+                        oldDataDescriptor.delete()
+                        oldDataDir.resolve("README.md").delete()
+                        oldDataDir.resolve("usr").deleteRecursively()
+                    }
+                }.onFailure {
+                    Timber.w(it, "Failed to remove old assets from credential encrypted storage")
                 }
             }
-        }
-        // save the new hierarchy as the data descriptor to be used in the next run
-        destDescriptorFile.bufferedWriter().use {
-            it.write(serializeDataDescriptor(newHierarchy.downToDataDescriptor()))
-        }
-        callbacks.forEach { it() }
-        callbacks.clear()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            // remove old assets from credential encrypted storage
-            val oldDataDir = appContext.dataDir
-            val oldDataDescriptor = oldDataDir.resolve(BuildConfig.DATA_DESCRIPTOR_NAME)
-            if (oldDataDescriptor.exists()) {
-                oldDataDescriptor.delete()
-                oldDataDir.resolve("README.md").delete()
-                oldDataDir.resolve("usr").deleteRecursively()
+            Timber.d("Synced")
+        } finally {
+            // Always notify waiters and mark the sync as finished, even when it failed,
+            // so that the UI does not wait forever
+            callbacks.forEach {
+                runCatching { it() }.onFailure { e -> Timber.e(e, "Data sync callback failed") }
             }
+            callbacks.clear()
+            synced = true
         }
-        synced = true
-        Timber.d("Synced")
     }
 
     private fun removePath(path: String) =

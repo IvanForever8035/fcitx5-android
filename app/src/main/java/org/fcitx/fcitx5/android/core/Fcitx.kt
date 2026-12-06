@@ -422,7 +422,8 @@ class Fcitx(private val context: Context) : FcitxAPI, FcitxLifecycleOwner {
 
     private val dispatcher = FcitxDispatcher(object : FcitxDispatcher.FcitxController {
         override fun nativeStartup() {
-            DataManager.sync()
+            runCatching { DataManager.sync() }
+                .onFailure { Timber.e(it, "Data sync failed; starting with existing data") }
             val locale = Locales.fcitxLocale
             val dataDir = DataManager.dataDir.absolutePath
             val plugins = DataManager.getLoadedPlugins()
