@@ -76,6 +76,7 @@ import splitties.views.backgroundColor
 import splitties.views.dsl.core.add
 import splitties.views.dsl.core.lParams
 import splitties.views.dsl.core.matchParent
+import timber.log.Timber
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 import kotlin.math.PI
@@ -102,6 +103,7 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     private val clipboardMaskSensitive by prefs.clipboard.clipboardMaskSensitive
     private val expandedCandidateStyle by prefs.keyboard.expandedCandidateStyle
     private val expandToolbarByDefault by prefs.keyboard.expandToolbarByDefault
+    private val toolbarResetPolicy by prefs.keyboard.toolbarResetPolicy
     private val toolbarNumRowOnPassword by prefs.keyboard.toolbarNumRowOnPassword
     private val showVoiceInputButton by prefs.keyboard.showVoiceInputButton
     private val preferredVoiceInput by prefs.keyboard.preferredVoiceInput
@@ -113,6 +115,7 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     private var isCapabilityFlagsPassword: Boolean = false
     private var isKeyboardLayoutNumber: Boolean = false
     private var isToolbarManuallyToggled: Boolean = false
+    private var lastProgramName: String? = null
 
     private enum class NumberRowState { Auto, ForceShow, ForceHide }
 
@@ -432,6 +435,17 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     }
 
     override fun onStartInput(info: EditorInfo, capFlags: CapabilityFlags) {
+        val programName = info.packageName ?: ""
+        val shouldReset = when (toolbarResetPolicy) {
+            ToolbarResetPolicy.Never -> false
+            ToolbarResetPolicy.OnProgramChange -> programName != lastProgramName
+            ToolbarResetPolicy.OnFocus -> true
+        }
+        lastProgramName = programName
+        if (shouldReset) {
+            Timber.d("Reset toolbar state: policy=$toolbarResetPolicy program=$programName")
+            isToolbarManuallyToggled = false
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             idleUi.privateMode(info.imeOptions.hasFlag(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING))
         }

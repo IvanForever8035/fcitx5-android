@@ -124,6 +124,10 @@
     <string name="punctuation_pos_top_right">Top Right</string>
     <string name="punctuation_pos_none">None</string>
     <string name="expand_toolbar_by_default">Expand toolbar by default</string>
+    <string name="toolbar_reset_policy">Reset toolbar state</string>
+    <string name="toolbar_reset_policy_never">Never</string>
+    <string name="toolbar_reset_policy_on_program_change">When switching apps</string>
+    <string name="toolbar_reset_policy_on_focus">Every time the keyboard opens</string>
     <string name="popup_on_key_press">Popup on key press</string>
     <string name="disable_animation">Disable animation</string>
     <string name="import_from_file">Import from file…</string>
