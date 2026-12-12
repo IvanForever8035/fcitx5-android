@@ -345,15 +345,18 @@ abstract class BaseKeyboard(
 
     private class TouchTarget(val view: KeyView, val hitRect: Rect)
 
-    private val swipeInputTracker = SwipeInputTracker()
-    private val swipePathSampleStep = dp(8f).coerceAtLeast(1f).toFloat()
+    private val swipeInputTracker = SwipeInputTracker(pauseDistancePx = dp(6f))
+    private val swipePathSampleStep = dp(8f).coerceAtLeast(1f)
     private var swipePointerId = MotionEvent.INVALID_POINTER_ID
+    private var swipeStartX = Float.NaN
+    private var swipeStartY = Float.NaN
     private var swipeLastX = Float.NaN
     private var swipeLastY = Float.NaN
+    private var swipeLastTime = 0L
     private var swipeStartedAt = 0L
-    private var swipeCancelled = false
-    private var swipeBlocked = false
-    private var interceptedSwipeMove = false
+    private var swipeDeclined = false
+    private var swipeClaimed = false
+    private var interceptedSwipeEvent = false
 
     /**
      * HashMap of [PointerId (Int)][MotionEvent.getPointerId] to [TouchTarget]
@@ -394,53 +397,81 @@ abstract class BaseKeyboard(
     }
 
     private fun letterAt(x: Float, y: Float): Char? {
-        val text = findTouchTarget(x, y)?.view?.def as? KeyDef.Appearance.Text ?: return null
+        val text = findTouchTarget(x, y)?.view?.def as? KeyDef.Appearance.AltText
+            ?: return null
         return text.displayText.singleOrNull()?.takeIf { it.isLetter() }?.lowercaseChar()
     }
 
-    private fun appendSwipePath(x: Float, y: Float) {
-        if (swipeLastX.isNaN() || swipeLastY.isNaN()) {
-            swipeLastX = x
-            swipeLastY = y
-            return
-        }
+    private fun appendSwipePath(x: Float, y: Float, timeMs: Long, finish: Boolean = false) {
+        if (swipeLastX.isNaN() || swipeLastY.isNaN()) return
         val dx = x - swipeLastX
         val dy = y - swipeLastY
         val distance = kotlin.math.sqrt(dx * dx + dy * dy)
         val steps = (distance / swipePathSampleStep).toInt().coerceAtLeast(1)
-        for (step in 1..steps) {
+        for (step in 1 until steps) {
             val fraction = step.toFloat() / steps
-            swipeInputTracker.add(letterAt(swipeLastX + dx * fraction, swipeLastY + dy * fraction))
+            swipeInputTracker.add(
+                SwipeInputSample(
+                    swipeLastX + dx * fraction,
+                    swipeLastY + dy * fraction,
+                    swipeLastTime + ((timeMs - swipeLastTime) * fraction).toLong(),
+                    letterAt(swipeLastX + dx * fraction, swipeLastY + dy * fraction)
+                )
+            )
         }
+        val sample = SwipeInputSample(x, y, timeMs, letterAt(x, y))
+        if (finish) swipeInputTracker.complete(sample) else swipeInputTracker.add(sample)
         swipeLastX = x
         swipeLastY = y
+        swipeLastTime = timeMs
     }
 
     private fun resetSwipeState() {
         swipeInputTracker.reset()
         swipePointerId = MotionEvent.INVALID_POINTER_ID
+        swipeStartX = Float.NaN
+        swipeStartY = Float.NaN
         swipeLastX = Float.NaN
         swipeLastY = Float.NaN
+        swipeLastTime = 0L
         swipeStartedAt = 0L
-        swipeCancelled = false
-        swipeBlocked = false
-        interceptedSwipeMove = false
+        swipeDeclined = false
+        swipeClaimed = false
+        interceptedSwipeEvent = false
     }
 
-    private fun cancelSwipeState() {
+    private fun declineSwipe() {
         swipeInputTracker.reset()
-        swipeCancelled = true
-        interceptedSwipeMove = false
+        swipeDeclined = true
+        swipeClaimed = false
+        interceptedSwipeEvent = false
     }
 
-    private fun submitSwipeInput() {
-        val sequence = swipeInputTracker.finish() ?: return
+    private fun sendPendingSwipeLetters() {
+        val letters = swipeInputTracker.takeUndelivered()
+        if (letters.isEmpty()) return
         Timber.d(
-            "Swipe input sequence=%s recognitionMs=%d",
-            sequence,
+            "Swipe input letters=%s elapsedMs=%d",
+            letters,
             SystemClock.elapsedRealtime() - swipeStartedAt
         )
-        sequence.forEach { onAction(KeyAction.FcitxKeyAction(it.toString())) }
+        letters.forEach { onAction(KeyAction.FcitxKeyAction(it.toString())) }
+    }
+
+    private fun claimSwipe(): Boolean {
+        if (!swipeClaimed) {
+            swipeClaimed = true
+            sendPendingSwipeLetters()
+        }
+        return true
+    }
+
+    private fun isVerticalSymbolSwipe(x: Float, y: Float): Boolean {
+        val dx = (x - swipeStartX).absoluteValue
+        val dy = (y - swipeStartY).absoluteValue
+        return dy >= inputSwipeThreshold && dy >= dx && swipeSymbolDirection.checkY(
+            (y - swipeStartY).roundToInt()
+        )
     }
 
     private fun dispatchMotionEventToTarget(
@@ -468,43 +499,67 @@ abstract class BaseKeyboard(
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 resetSwipeState()
+                val key = letterAt(ev.x, ev.y)
+                if (key == null) {
+                    swipeDeclined = true
+                    return false
+                }
                 swipePointerId = ev.getPointerId(0)
+                swipeStartX = ev.x
+                swipeStartY = ev.y
                 swipeLastX = ev.x
                 swipeLastY = ev.y
+                swipeLastTime = ev.eventTime
                 swipeStartedAt = SystemClock.elapsedRealtime()
-                swipeInputTracker.start(letterAt(ev.x, ev.y))
+                swipeInputTracker.start(SwipeInputSample(ev.x, ev.y, ev.eventTime, key))
             }
             MotionEvent.ACTION_MOVE -> {
-                if (swipeCancelled || swipeBlocked) return swipeCancelled
+                if (swipeDeclined) return false
                 if (SystemClock.elapsedRealtime() - swipeStartedAt >= CustomGestureView.longPressDelay.toLong()) {
-                    swipeInputTracker.reset()
-                    swipeBlocked = true
+                    declineSwipe()
                     return false
                 }
                 val index = ev.findPointerIndex(swipePointerId)
                 if (ev.pointerCount != 1 || index < 0) {
-                    cancelSwipeState()
-                    return true
+                    declineSwipe()
+                    return false
                 }
-                appendSwipePath(ev.getX(index), ev.getY(index))
-                if (swipeInputTracker.isActive) {
-                    // This move was already sampled before the parent intercepted it.
-                    interceptedSwipeMove = true
+                val x = ev.getX(index)
+                val y = ev.getY(index)
+                if (isVerticalSymbolSwipe(x, y)) {
+                    declineSwipe()
+                    return false
+                }
+                appendSwipePath(x, y, ev.eventTime)
+                if (swipeInputTracker.readyToClaim) {
+                    claimSwipe()
+                    interceptedSwipeEvent = true
                     return true
                 }
             }
-            MotionEvent.ACTION_POINTER_DOWN -> {
-                cancelSwipeState()
-                return true
-            }
+            MotionEvent.ACTION_POINTER_DOWN,
             MotionEvent.ACTION_POINTER_UP -> {
-                cancelSwipeState()
-                return true
+                if (!swipeClaimed) declineSwipe()
+                return swipeClaimed
             }
             MotionEvent.ACTION_UP -> {
-                val handled = swipeInputTracker.isActive || swipeCancelled
-                if (!handled) resetSwipeState()
-                return handled
+                if (swipeDeclined) {
+                    resetSwipeState()
+                    return false
+                }
+                val index = ev.findPointerIndex(swipePointerId)
+                if (index < 0) {
+                    resetSwipeState()
+                    return false
+                }
+                appendSwipePath(ev.getX(index), ev.getY(index), ev.eventTime, finish = true)
+                if (!swipeClaimed && swipeInputTracker.readyToClaim) {
+                    claimSwipe()
+                    interceptedSwipeEvent = true
+                    return true
+                }
+                if (!swipeClaimed) resetSwipeState()
+                return swipeClaimed
             }
             MotionEvent.ACTION_CANCEL -> resetSwipeState()
         }
@@ -512,20 +567,34 @@ abstract class BaseKeyboard(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!vivoKeypressWorkaround && (swipeInputTracker.isActive || swipeCancelled)) {
+        if (!vivoKeypressWorkaround && swipeClaimed) {
+            if (interceptedSwipeEvent) {
+                interceptedSwipeEvent = false
+                if (event.actionMasked == MotionEvent.ACTION_UP) resetSwipeState()
+                return true
+            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
-                    if (interceptedSwipeMove) {
-                        interceptedSwipeMove = false
+                    val index = event.findPointerIndex(swipePointerId)
+                    if (event.pointerCount != 1 || index < 0) {
+                        resetSwipeState()
                     } else {
-                        val index = event.findPointerIndex(swipePointerId)
-                        if (event.pointerCount != 1 || index < 0) cancelSwipeState()
-                        else appendSwipePath(event.getX(index), event.getY(index))
+                        appendSwipePath(event.getX(index), event.getY(index), event.eventTime)
+                        sendPendingSwipeLetters()
                     }
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!swipeCancelled) submitSwipeInput()
+                    val index = event.findPointerIndex(swipePointerId)
+                    if (index >= 0) {
+                        appendSwipePath(
+                            event.getX(index),
+                            event.getY(index),
+                            event.eventTime,
+                            finish = true
+                        )
+                        sendPendingSwipeLetters()
+                    }
                     resetSwipeState()
                     return true
                 }

@@ -4,51 +4,135 @@
  */
 package org.fcitx.fcitx5.android.input.keyboard
 
-/** Collects letter hits and activates only after enough different keys are crossed. */
+import kotlin.math.sqrt
+
+internal data class SwipeInputSample(
+    val x: Float,
+    val y: Float,
+    val timeMs: Long,
+    val key: Char?,
+)
+
+/** Extracts deliberate keys from a path instead of every key the path crosses. */
 internal class SwipeInputTracker(
     private val activationKeyCount: Int = 3,
+    private val pauseDurationMs: Long = 90L,
+    private val pauseDistancePx: Float = 6f,
+    private val turnCosine: Float = 0.7f,
 ) {
     private val sequence = StringBuilder()
     private val distinctKeys = HashSet<Char>()
-    private var lastKey: Char? = null
+
+    private var lastPoint: SwipeInputSample? = null
+    private var lastDirectionX = 0f
+    private var lastDirectionY = 0f
+    private var hasDirection = false
+    private var lastMovingAt = 0L
+    private var lastAcceptedKey: Char? = null
+    private var leftAcceptedKey = true
+    private var returnedToAcceptedKey = false
+    private var deliveredLength = 0
 
     var isActive = false
         private set
 
-    fun start(key: Char?) {
+    var hasPauseEvidence = false
+        private set
+
+    val readyToClaim: Boolean
+        get() = isActive && hasPauseEvidence
+
+    fun start(sample: SwipeInputSample) {
         reset()
-        if (key != null) {
-            sequence.append(key)
-            distinctKeys += key
-            lastKey = key
-        }
+        lastPoint = sample
+        lastMovingAt = sample.timeMs
+        accept(sample.key)
     }
 
-    fun add(key: Char?) {
-        if (key == null) {
-            // A gap lets a path re-enter the same key for repeated letters.
-            lastKey = null
+    fun add(sample: SwipeInputSample) {
+        val previous = lastPoint ?: run {
+            start(sample)
             return
         }
-        if (key == lastKey) return
-        sequence.append(key)
-        distinctKeys += key
-        lastKey = key
-        if (distinctKeys.size >= activationKeyCount) {
-            isActive = true
+        noteKey(sample.key)
+
+        val dx = sample.x - previous.x
+        val dy = sample.y - previous.y
+        val distance = sqrt(dx * dx + dy * dy)
+        if (distance > pauseDistancePx) {
+            val directionX = dx / distance
+            val directionY = dy / distance
+            if (hasDirection) {
+                val cosine = lastDirectionX * directionX + lastDirectionY * directionY
+                if (cosine < turnCosine) {
+                    // The corner is at the previous point, not the current one.
+                    accept(previous.key)
+                }
+            }
+            lastDirectionX = directionX
+            lastDirectionY = directionY
+            hasDirection = true
+            lastMovingAt = sample.timeMs
+        } else if (
+            sample.timeMs - lastMovingAt >= pauseDurationMs &&
+            sample.key != null
+        ) {
+            hasPauseEvidence = true
+            accept(sample.key)
+            lastMovingAt = sample.timeMs
         }
+        lastPoint = sample
     }
 
-    fun finish(): String? {
-        val result = sequence.toString().takeIf { isActive }
-        reset()
-        return result
+    fun complete(sample: SwipeInputSample) {
+        add(sample)
+        accept(sample.key)
+    }
+
+    fun takeUndelivered(): String {
+        if (deliveredLength >= sequence.length) return ""
+        return sequence.substring(deliveredLength).also {
+            deliveredLength = sequence.length
+        }
     }
 
     fun reset() {
         sequence.clear()
         distinctKeys.clear()
-        lastKey = null
+        lastPoint = null
+        lastDirectionX = 0f
+        lastDirectionY = 0f
+        hasDirection = false
+        lastMovingAt = 0L
+        lastAcceptedKey = null
+        leftAcceptedKey = true
+        returnedToAcceptedKey = false
+        deliveredLength = 0
         isActive = false
+        hasPauseEvidence = false
+    }
+
+    private fun noteKey(key: Char?) {
+        if (key != lastAcceptedKey) {
+            leftAcceptedKey = true
+        } else if (leftAcceptedKey) {
+            returnedToAcceptedKey = true
+        }
+    }
+
+    private fun accept(key: Char?) {
+        if (key == null) return
+        if (
+            key == lastAcceptedKey &&
+            !returnedToAcceptedKey
+        ) return
+        sequence.append(key)
+        distinctKeys += key
+        lastAcceptedKey = key
+        leftAcceptedKey = false
+        returnedToAcceptedKey = false
+        if (distinctKeys.size >= activationKeyCount) {
+            isActive = true
+        }
     }
 }

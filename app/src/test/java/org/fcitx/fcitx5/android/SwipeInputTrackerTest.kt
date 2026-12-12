@@ -5,53 +5,66 @@
 
 package org.fcitx.fcitx5.android
 
+import org.fcitx.fcitx5.android.input.keyboard.SwipeInputSample
 import org.fcitx.fcitx5.android.input.keyboard.SwipeInputTracker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SwipeInputTrackerTest {
 
+    private fun point(key: Char?, x: Float, y: Float, timeMs: Long) =
+        SwipeInputSample(x, y, timeMs, key)
+
     @Test
-    fun activatesAfterThreeDifferentKeys() {
+    fun straightPathDoesNotCollectKeysCrossedInTheMiddle() {
         val tracker = SwipeInputTracker()
-        tracker.start('n')
-        tracker.add('i')
+        tracker.start(point('n', 0f, 0f, 0))
+        tracker.add(point('j', 10f, 10f, 10))
+        tracker.complete(point('i', 20f, 20f, 20))
+
         assertFalse(tracker.isActive)
-        tracker.add('h')
-        assertTrue(tracker.isActive)
-        assertEquals("nih", tracker.finish())
+        assertEquals("ni", tracker.takeUndelivered())
     }
 
     @Test
-    fun keepsRepeatedLettersAfterLeavingTheKey() {
+    fun turnsActivateAndExposeBufferedLettersImmediately() {
         val tracker = SwipeInputTracker()
-        tracker.start('h')
-        tracker.add('e')
-        tracker.add('l')
-        tracker.add(null)
-        tracker.add('l')
-        assertEquals("hell", tracker.finish())
+        tracker.start(point('n', 0f, 0f, 0))
+        tracker.add(point('j', 10f, 0f, 10))
+        tracker.add(point('i', 20f, 0f, 20))
+        tracker.add(point('h', 20f, 10f, 30))
+        tracker.add(point('h', 20f, 10f, 130))
+
+        assertTrue(tracker.readyToClaim)
+        assertEquals("nih", tracker.takeUndelivered())
     }
 
     @Test
-    fun shortMovementDoesNotBecomeSwipe() {
+    fun pauseAllowsARepeatedLetterAfterLeavingIt() {
         val tracker = SwipeInputTracker()
-        tracker.start('a')
-        tracker.add('s')
-        assertNull(tracker.finish())
-        assertFalse(tracker.isActive)
+        tracker.start(point('h', 0f, 0f, 0))
+        tracker.add(point('e', 10f, 0f, 10))
+        tracker.add(point('l', 10f, 10f, 20))
+        tracker.add(point('l', 10f, 10f, 150))
+        tracker.add(point(null, 20f, 10f, 160))
+        tracker.add(point('l', 10f, 10f, 170))
+        tracker.add(point('l', 10f, 10f, 270))
+        tracker.complete(point('o', 20f, 10f, 280))
+
+        assertEquals("hello", tracker.takeUndelivered())
     }
 
     @Test
     fun resetDiscardsCancelledPath() {
         val tracker = SwipeInputTracker()
-        tracker.start('n')
-        tracker.add('i')
-        tracker.add('h')
+        tracker.start(point('n', 0f, 0f, 0))
+        tracker.add(point('i', 10f, 0f, 10))
+        tracker.add(point('h', 10f, 10f, 20))
         tracker.reset()
-        assertNull(tracker.finish())
+
+        assertFalse(tracker.isActive)
+        assertEquals("", tracker.takeUndelivered())
     }
 }

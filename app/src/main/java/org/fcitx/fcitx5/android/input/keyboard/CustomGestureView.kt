@@ -240,7 +240,8 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                dispatchGestureEvent(GestureType.Up, event.x, event.y)
+                // Cancellation is not a completed gesture. In particular, a parent
+                // taking ownership must not turn an upward swipe into a key action.
                 cancelGestures()
                 return true
             }
