@@ -54,6 +54,10 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
 
     @Volatile
     private var longPressTriggered = false
+    @Volatile
+    private var longPressDispatched = false
+    val hasDispatchedLongPress: Boolean
+        get() = longPressDispatched
     var longPressEnabled = false
     private var longPressJob: Job? = null
 
@@ -115,6 +119,7 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
         touchMovedOutside = false
         if (longPressEnabled) {
             longPressTriggered = false
+            longPressDispatched = false
             longPressJob?.cancel()
             longPressJob = null
         }
@@ -165,6 +170,7 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
                         if (longPressFeedbackEnabled) {
                             InputFeedbacks.hapticFeedback(this@CustomGestureView, true)
                         }
+                        longPressDispatched = true
                         longPressTriggered = performLongClick()
                     }
                 }

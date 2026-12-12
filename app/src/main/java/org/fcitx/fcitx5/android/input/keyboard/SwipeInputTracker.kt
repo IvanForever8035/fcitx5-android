@@ -27,6 +27,8 @@ internal class SwipeInputTracker(
     private val turnWindowPx: Float = 24f,
     private val turnThresholdRad: Float = 0.8f,
     private val keySearchRadiusPx: Float = 24f,
+    private val pauseDurationMs: Long = 120L,
+    private val pauseMovementPx: Float = 6f,
 ) {
     private val samples = ArrayList<SwipeInputSample>()
     private val cumulative = ArrayList<Float>()
@@ -34,6 +36,11 @@ internal class SwipeInputTracker(
     private val distinctKeys = HashSet<Char>()
 
     private var lastAcceptedKey: Char? = null
+    private var startKey: Char? = null
+    private var dwellKey: Char? = null
+    private var dwellStartX = 0f
+    private var dwellStartY = 0f
+    private var dwellStartTime = 0L
     private var keyChangedSinceAccept = false
     private var lastTurnDistance = 0f
     private var turnCount = 0
@@ -51,8 +58,12 @@ internal class SwipeInputTracker(
     val turns: Int
         get() = turnCount
 
+    val hasCrossedDifferentKey: Boolean
+        get() = samples.any { it.key != null && it.key != startKey }
+
     fun start(sample: SwipeInputSample) {
         reset()
+        startKey = sample.key
         append(sample)
         accept(sample.key)
     }
@@ -60,6 +71,7 @@ internal class SwipeInputTracker(
     fun add(sample: SwipeInputSample) {
         append(sample)
         detectTurn()
+        detectPause(sample)
     }
 
     fun complete(sample: SwipeInputSample) {
@@ -80,6 +92,11 @@ internal class SwipeInputTracker(
         sequence.clear()
         distinctKeys.clear()
         lastAcceptedKey = null
+        startKey = null
+        dwellKey = null
+        dwellStartX = 0f
+        dwellStartY = 0f
+        dwellStartTime = 0L
         keyChangedSinceAccept = false
         lastTurnDistance = 0f
         turnCount = 0
@@ -145,6 +162,34 @@ internal class SwipeInputTracker(
             lastTurnDistance = endDistance
             turnCount++
             accept(keyNear(vertex))
+        }
+    }
+
+    private fun detectPause(sample: SwipeInputSample) {
+        val key = sample.key
+        if (key == null || key == startKey) {
+            dwellKey = null
+            return
+        }
+        if (dwellKey != key) {
+            dwellKey = key
+            dwellStartX = sample.x
+            dwellStartY = sample.y
+            dwellStartTime = sample.timeMs
+            return
+        }
+        val dx = sample.x - dwellStartX
+        val dy = sample.y - dwellStartY
+        if (dx * dx + dy * dy > pauseMovementPx * pauseMovementPx) {
+            dwellStartX = sample.x
+            dwellStartY = sample.y
+            dwellStartTime = sample.timeMs
+            return
+        }
+        if (sample.timeMs - dwellStartTime >= pauseDurationMs) {
+            accept(key)
+            isActive = distinctKeys.size >= activationKeyCount ||
+                    (startKey != key && sequence.length >= 2)
         }
     }
 

@@ -116,6 +116,30 @@ class SwipeInputTrackerTest {
     }
 
     @Test
+    fun twoLettersClaimWhenTheFingerPausesOnTheSecondKey() {
+        val tracker = SwipeInputTracker()
+        tracker.start(point('n', 0f, 0f, 0))
+        tracker.add(point('n', 8f, 4f, 30))
+        tracker.add(point('i', 20f, 10f, 80))
+        assertFalse(tracker.isActive)
+        tracker.add(point('i', 20f, 10f, 210))
+
+        assertTrue(tracker.isActive)
+        assertEquals("ni", tracker.takeUndelivered())
+    }
+
+    @Test
+    fun holdingOnlyTheStartingKeyDoesNotClaimSwipe() {
+        val tracker = SwipeInputTracker()
+        tracker.start(point('n', 0f, 0f, 0))
+        tracker.add(point('n', 0f, 0f, 150))
+        tracker.complete(point('n', 0f, 0f, 320))
+
+        assertFalse(tracker.isActive)
+        assertFalse(tracker.hasCrossedDifferentKey)
+        assertEquals("n", tracker.takeUndelivered())
+    }
+    @Test
     fun resetDiscardsCancelledPath() {
         val tracker = SwipeInputTracker()
         tracker.start(point('n', 0f, 0f))
