@@ -347,6 +347,7 @@ abstract class BaseKeyboard(
 
     private val swipeInputTracker = SwipeInputTracker(pauseDistancePx = dp(6f))
     private val swipePathSampleStep = dp(8f).coerceAtLeast(1f)
+    private val swipeDirectionSlop = dp(8f)
     private var swipePointerId = MotionEvent.INVALID_POINTER_ID
     private var swipeStartX = Float.NaN
     private var swipeStartY = Float.NaN
@@ -354,6 +355,7 @@ abstract class BaseKeyboard(
     private var swipeLastY = Float.NaN
     private var swipeLastTime = 0L
     private var swipeStartedAt = 0L
+    private var swipeDirectionDecided = false
     private var swipeDeclined = false
     private var swipeClaimed = false
     private var interceptedSwipeEvent = false
@@ -435,6 +437,7 @@ abstract class BaseKeyboard(
         swipeLastY = Float.NaN
         swipeLastTime = 0L
         swipeStartedAt = 0L
+        swipeDirectionDecided = false
         swipeDeclined = false
         swipeClaimed = false
         interceptedSwipeEvent = false
@@ -469,7 +472,7 @@ abstract class BaseKeyboard(
     private fun isVerticalSymbolSwipe(x: Float, y: Float): Boolean {
         val dx = (x - swipeStartX).absoluteValue
         val dy = (y - swipeStartY).absoluteValue
-        return dy >= inputSwipeThreshold && dy >= dx && swipeSymbolDirection.checkY(
+        return dy >= swipeDirectionSlop && dy >= dx * 1.25f && swipeSymbolDirection.checkY(
             (y - swipeStartY).roundToInt()
         )
     }
@@ -526,9 +529,17 @@ abstract class BaseKeyboard(
                 }
                 val x = ev.getX(index)
                 val y = ev.getY(index)
-                if (isVerticalSymbolSwipe(x, y)) {
-                    declineSwipe()
-                    return false
+                if (!swipeDirectionDecided) {
+                    val dx = x - swipeStartX
+                    val dy = y - swipeStartY
+                    val distance = kotlin.math.sqrt(dx * dx + dy * dy)
+                    if (distance >= swipeDirectionSlop) {
+                        swipeDirectionDecided = true
+                        if (isVerticalSymbolSwipe(x, y)) {
+                            declineSwipe()
+                            return false
+                        }
+                    }
                 }
                 appendSwipePath(x, y, ev.eventTime)
                 if (swipeInputTracker.readyToClaim) {

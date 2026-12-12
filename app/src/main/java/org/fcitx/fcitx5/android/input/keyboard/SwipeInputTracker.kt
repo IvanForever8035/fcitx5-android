@@ -18,7 +18,7 @@ internal class SwipeInputTracker(
     private val activationKeyCount: Int = 3,
     private val pauseDurationMs: Long = 90L,
     private val pauseDistancePx: Float = 6f,
-    private val turnCosine: Float = 0.7f,
+    private val turnCosine: Float = 0.82f,
 ) {
     private val sequence = StringBuilder()
     private val distinctKeys = HashSet<Char>()
@@ -31,6 +31,7 @@ internal class SwipeInputTracker(
     private var lastAcceptedKey: Char? = null
     private var leftAcceptedKey = true
     private var returnedToAcceptedKey = false
+    private var turnCount = 0
     private var deliveredLength = 0
 
     var isActive = false
@@ -40,7 +41,7 @@ internal class SwipeInputTracker(
         private set
 
     val readyToClaim: Boolean
-        get() = isActive && hasPauseEvidence
+        get() = isActive && (hasPauseEvidence || turnCount >= 2)
 
     fun start(sample: SwipeInputSample) {
         reset()
@@ -65,8 +66,10 @@ internal class SwipeInputTracker(
             if (hasDirection) {
                 val cosine = lastDirectionX * directionX + lastDirectionY * directionY
                 if (cosine < turnCosine) {
-                    // The corner is at the previous point, not the current one.
-                    accept(previous.key)
+                    turnCount++
+                    // The corner is at the previous point; use the current key
+                    // when sparse sampling placed the corner just outside a key.
+                    accept(previous.key ?: sample.key)
                 }
             }
             lastDirectionX = directionX
@@ -107,6 +110,7 @@ internal class SwipeInputTracker(
         lastAcceptedKey = null
         leftAcceptedKey = true
         returnedToAcceptedKey = false
+        turnCount = 0
         deliveredLength = 0
         isActive = false
         hasPauseEvidence = false

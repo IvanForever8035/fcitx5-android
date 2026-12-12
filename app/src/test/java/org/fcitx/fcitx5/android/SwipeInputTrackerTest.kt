@@ -42,6 +42,18 @@ class SwipeInputTrackerTest {
     }
 
     @Test
+    fun twoDeliberateTurnsCanClaimWithoutWaitingForLift() {
+        val tracker = SwipeInputTracker()
+        tracker.start(point('n', 0f, 0f, 0))
+        tracker.add(point('i', 10f, 0f, 10))
+        tracker.add(point('h', 10f, 10f, 20))
+        tracker.add(point('a', 0f, 10f, 30))
+
+        assertTrue(tracker.readyToClaim)
+        assertEquals("nih", tracker.takeUndelivered())
+    }
+
+    @Test
     fun pauseAllowsARepeatedLetterAfterLeavingIt() {
         val tracker = SwipeInputTracker()
         tracker.start(point('h', 0f, 0f, 0))
