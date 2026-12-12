@@ -6,6 +6,7 @@ package org.fcitx.fcitx5.android.input.keyboard
 
 import android.content.Context
 import android.graphics.Rect
+import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.annotation.CallSuper
 import androidx.annotation.DrawableRes
@@ -26,6 +27,7 @@ import org.fcitx.fcitx5.android.input.popup.PopupAction
 import org.fcitx.fcitx5.android.input.popup.PopupActionListener
 import splitties.dimensions.dp
 import splitties.views.dsl.constraintlayout.above
+import timber.log.Timber
 import splitties.views.dsl.constraintlayout.below
 import splitties.views.dsl.constraintlayout.bottomOfParent
 import splitties.views.dsl.constraintlayout.centerHorizontally
@@ -343,6 +345,16 @@ abstract class BaseKeyboard(
 
     private class TouchTarget(val view: KeyView, val hitRect: Rect)
 
+    private val swipeInputTracker = SwipeInputTracker()
+    private val swipePathSampleStep = dp(8f).coerceAtLeast(1).toFloat()
+    private var swipePointerId = MotionEvent.INVALID_POINTER_ID
+    private var swipeLastX = Float.NaN
+    private var swipeLastY = Float.NaN
+    private var swipeStartedAt = 0L
+    private var swipeCancelled = false
+    private var swipeBlocked = false
+    private var interceptedSwipeMove = false
+
     /**
      * HashMap of [PointerId (Int)][MotionEvent.getPointerId] to [TouchTarget]
      * for custom touch event dispatching
@@ -358,9 +370,9 @@ abstract class BaseKeyboard(
         touchTargets.clear()
     }
 
-    private fun findTouchTarget(event: MotionEvent, pointerIndex: Int): TouchTarget? {
-        val x0 = event.getX(pointerIndex).roundToInt()
-        val y0 = event.getY(pointerIndex).roundToInt()
+    private fun findTouchTarget(x: Float, y: Float): TouchTarget? {
+        val x0 = x.roundToInt()
+        val y0 = y.roundToInt()
         val rowHitRect = Rect()
         val row = keyRows.find {
             it.getHitRect(rowHitRect)
@@ -375,6 +387,60 @@ abstract class BaseKeyboard(
         } ?: return null
         keyHitRect.offset(rowHitRect.left, rowHitRect.top)
         return TouchTarget(key, keyHitRect)
+    }
+
+    private fun findTouchTarget(event: MotionEvent, pointerIndex: Int): TouchTarget? {
+        return findTouchTarget(event.getX(pointerIndex), event.getY(pointerIndex))
+    }
+
+    private fun letterAt(x: Float, y: Float): Char? {
+        val text = findTouchTarget(x, y)?.view?.def as? KeyDef.Appearance.Text ?: return null
+        return text.displayText.singleOrNull()?.takeIf { it.isLetter() }?.lowercaseChar()
+    }
+
+    private fun appendSwipePath(x: Float, y: Float) {
+        if (swipeLastX.isNaN() || swipeLastY.isNaN()) {
+            swipeLastX = x
+            swipeLastY = y
+            return
+        }
+        val dx = x - swipeLastX
+        val dy = y - swipeLastY
+        val distance = kotlin.math.sqrt(dx * dx + dy * dy)
+        val steps = (distance / swipePathSampleStep).toInt().coerceAtLeast(1)
+        for (step in 1..steps) {
+            val fraction = step.toFloat() / steps
+            swipeInputTracker.add(letterAt(swipeLastX + dx * fraction, swipeLastY + dy * fraction))
+        }
+        swipeLastX = x
+        swipeLastY = y
+    }
+
+    private fun resetSwipeState() {
+        swipeInputTracker.reset()
+        swipePointerId = MotionEvent.INVALID_POINTER_ID
+        swipeLastX = Float.NaN
+        swipeLastY = Float.NaN
+        swipeStartedAt = 0L
+        swipeCancelled = false
+        swipeBlocked = false
+        interceptedSwipeMove = false
+    }
+
+    private fun cancelSwipeState() {
+        swipeInputTracker.reset()
+        swipeCancelled = true
+        interceptedSwipeMove = false
+    }
+
+    private fun submitSwipeInput() {
+        val sequence = swipeInputTracker.finish() ?: return
+        Timber.d(
+            "Swipe input sequence=%s recognitionMs=%d",
+            sequence,
+            SystemClock.elapsedRealtime() - swipeStartedAt
+        )
+        sequence.forEach { onAction(KeyAction.FcitxKeyAction(it.toString())) }
     }
 
     private fun dispatchMotionEventToTarget(
@@ -395,12 +461,82 @@ abstract class BaseKeyboard(
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        // intercept ACTION_DOWN and all following events will go to parent's onTouchEvent
-        return if (vivoKeypressWorkaround && ev.actionMasked == MotionEvent.ACTION_DOWN) true
-        else super.onInterceptTouchEvent(ev)
+        // Keep the custom dispatch path for devices that need the Vivo workaround.
+        if (vivoKeypressWorkaround) {
+            return ev.actionMasked == MotionEvent.ACTION_DOWN
+        }
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                resetSwipeState()
+                swipePointerId = ev.getPointerId(0)
+                swipeLastX = ev.x
+                swipeLastY = ev.y
+                swipeStartedAt = SystemClock.elapsedRealtime()
+                swipeInputTracker.start(letterAt(ev.x, ev.y))
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (swipeCancelled || swipeBlocked) return swipeCancelled
+                if (SystemClock.elapsedRealtime() - swipeStartedAt >= CustomGestureView.longPressDelay) {
+                    swipeInputTracker.reset()
+                    swipeBlocked = true
+                    return false
+                }
+                val index = ev.findPointerIndex(swipePointerId)
+                if (ev.pointerCount != 1 || index < 0) {
+                    cancelSwipeState()
+                    return true
+                }
+                appendSwipePath(ev.getX(index), ev.getY(index))
+                if (swipeInputTracker.isActive) {
+                    // This move was already sampled before the parent intercepted it.
+                    interceptedSwipeMove = true
+                    return true
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                cancelSwipeState()
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                cancelSwipeState()
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val handled = swipeInputTracker.isActive || swipeCancelled
+                if (!handled) resetSwipeState()
+                return handled
+            }
+            MotionEvent.ACTION_CANCEL -> resetSwipeState()
+        }
+        return false
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!vivoKeypressWorkaround && (swipeInputTracker.isActive || swipeCancelled)) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    if (interceptedSwipeMove) {
+                        interceptedSwipeMove = false
+                    } else {
+                        val index = event.findPointerIndex(swipePointerId)
+                        if (event.pointerCount != 1 || index < 0) cancelSwipeState()
+                        else appendSwipePath(event.getX(index), event.getY(index))
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!swipeCancelled) submitSwipeInput()
+                    resetSwipeState()
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL,
+                MotionEvent.ACTION_POINTER_DOWN,
+                MotionEvent.ACTION_POINTER_UP -> {
+                    resetSwipeState()
+                    return true
+                }
+            }
+        }
         if (vivoKeypressWorkaround) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -502,6 +638,7 @@ abstract class BaseKeyboard(
 
     open fun onDetach() {
         releaseAllTouchTargets()
+        resetSwipeState()
     }
 
 }
