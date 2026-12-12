@@ -14,66 +14,113 @@ import org.junit.Test
 
 class SwipeInputTrackerTest {
 
-    private fun point(key: Char?, x: Float, y: Float, timeMs: Long) =
+    private fun point(key: Char?, x: Float, y: Float, timeMs: Long = 0) =
         SwipeInputSample(x, y, timeMs, key)
+
+    private fun trackerWith(path: List<SwipeInputSample>): SwipeInputTracker {
+        val tracker = SwipeInputTracker()
+        tracker.start(path.first())
+        path.drop(1).dropLast(1).forEach { tracker.add(it) }
+        tracker.complete(path.last())
+        return tracker
+    }
 
     @Test
     fun straightPathDoesNotCollectKeysCrossedInTheMiddle() {
-        val tracker = SwipeInputTracker()
-        tracker.start(point('n', 0f, 0f, 0))
-        tracker.add(point('j', 10f, 10f, 10))
-        tracker.complete(point('i', 20f, 20f, 20))
+        val path = listOf(
+            point('n', 0f, 0f),
+            point('j', 8f, 0f),
+            point('j', 16f, 0f),
+            point('j', 24f, 0f),
+            point('j', 32f, 0f),
+            point('j', 40f, 0f),
+            point('i', 48f, 0f),
+        )
+        val tracker = trackerWith(path)
 
         assertFalse(tracker.isActive)
         assertEquals("ni", tracker.takeUndelivered())
     }
 
     @Test
-    fun turnsActivateAndExposeBufferedLettersImmediately() {
-        val tracker = SwipeInputTracker()
-        tracker.start(point('n', 0f, 0f, 0))
-        tracker.add(point('j', 10f, 0f, 10))
-        tracker.add(point('i', 20f, 0f, 20))
-        tracker.add(point('h', 20f, 10f, 30))
-        tracker.add(point('h', 20f, 10f, 130))
+    fun oneClearTurnIsEnoughForThreeLetters() {
+        val path = listOf(
+            point('n', 0f, 0f),
+            point('j', 8f, 0f),
+            point('j', 16f, 0f),
+            point('i', 24f, 0f),
+            point('i', 24f, 8f),
+            point('h', 24f, 16f),
+            point('h', 24f, 24f),
+        )
+        val tracker = trackerWith(path)
 
-        assertTrue(tracker.readyToClaim)
+        assertTrue(tracker.isActive)
+        assertTrue(tracker.turns >= 1)
         assertEquals("nih", tracker.takeUndelivered())
     }
 
     @Test
-    fun twoDeliberateTurnsCanClaimWithoutWaitingForLift() {
-        val tracker = SwipeInputTracker()
-        tracker.start(point('n', 0f, 0f, 0))
-        tracker.add(point('i', 10f, 0f, 10))
-        tracker.add(point('h', 10f, 10f, 20))
-        tracker.add(point('a', 0f, 10f, 30))
+    fun smoothNinetyDegreeArcCountsAsATurn() {
+        val path = listOf(
+            point('n', 24f, 0f),
+            point('j', 23f, 8f),
+            point('j', 20f, 15f),
+            point('i', 15f, 20f),
+            point('i', 8f, 23f),
+            point('h', 0f, 24f),
+        )
+        val tracker = trackerWith(path)
 
-        assertTrue(tracker.readyToClaim)
-        assertEquals("nih", tracker.takeUndelivered())
+        assertTrue(tracker.isActive)
+        assertEquals(3, tracker.recognizedSequence.length)
+        assertEquals('n', tracker.recognizedSequence.first())
+        assertEquals('h', tracker.recognizedSequence.last())
     }
 
     @Test
-    fun pauseAllowsARepeatedLetterAfterLeavingIt() {
-        val tracker = SwipeInputTracker()
-        tracker.start(point('h', 0f, 0f, 0))
-        tracker.add(point('e', 10f, 0f, 10))
-        tracker.add(point('l', 10f, 10f, 20))
-        tracker.add(point('l', 10f, 10f, 150))
-        tracker.add(point(null, 20f, 10f, 160))
-        tracker.add(point('l', 10f, 10f, 170))
-        tracker.add(point('l', 10f, 10f, 270))
-        tracker.complete(point('o', 20f, 10f, 280))
+    fun rectanglePathCollectsCornerLetters() {
+        val path = listOf(
+            point('n', 0f, 0f),
+            point('j', 8f, 0f),
+            point('i', 16f, 0f),
+            point('i', 24f, 0f),
+            point('i', 24f, 8f),
+            point('h', 24f, 16f),
+            point('h', 24f, 24f),
+            point('a', 16f, 24f),
+            point('a', 8f, 24f),
+            point('a', 0f, 24f),
+            point('a', 0f, 16f),
+        )
+        val tracker = trackerWith(path)
 
-        assertEquals("hello", tracker.takeUndelivered())
+        assertTrue(tracker.isActive)
+        assertTrue(tracker.turns >= 3)
+    }
+
+    @Test
+    fun fastFlickAcrossLettersDoesNotBecomeSwipe() {
+        val path = listOf(
+            point('q', 0f, 0f),
+            point('w', 0f, 8f),
+            point('e', 0f, 16f),
+            point('r', 0f, 24f),
+            point('t', 0f, 32f),
+            point('y', 0f, 40f),
+        )
+        val tracker = trackerWith(path)
+
+        assertFalse(tracker.isActive)
+        assertEquals("qy", tracker.takeUndelivered())
     }
 
     @Test
     fun resetDiscardsCancelledPath() {
         val tracker = SwipeInputTracker()
-        tracker.start(point('n', 0f, 0f, 0))
-        tracker.add(point('i', 10f, 0f, 10))
-        tracker.add(point('h', 10f, 10f, 20))
+        tracker.start(point('n', 0f, 0f))
+        tracker.add(point('i', 10f, 0f))
+        tracker.add(point('h', 10f, 10f))
         tracker.reset()
 
         assertFalse(tracker.isActive)
