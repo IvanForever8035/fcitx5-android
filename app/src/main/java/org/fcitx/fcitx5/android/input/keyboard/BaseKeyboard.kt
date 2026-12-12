@@ -346,7 +346,7 @@ abstract class BaseKeyboard(
     private class TouchTarget(val view: KeyView, val hitRect: Rect)
 
     private val swipeInputTracker = SwipeInputTracker()
-    private val swipePathSampleStep = dp(8f).coerceAtLeast(1).toFloat()
+    private val swipePathSampleStep = dp(8f).coerceAtLeast(1f).toFloat()
     private var swipePointerId = MotionEvent.INVALID_POINTER_ID
     private var swipeLastX = Float.NaN
     private var swipeLastY = Float.NaN
@@ -476,7 +476,7 @@ abstract class BaseKeyboard(
             }
             MotionEvent.ACTION_MOVE -> {
                 if (swipeCancelled || swipeBlocked) return swipeCancelled
-                if (SystemClock.elapsedRealtime() - swipeStartedAt >= CustomGestureView.longPressDelay) {
+                if (SystemClock.elapsedRealtime() - swipeStartedAt >= CustomGestureView.longPressDelay.toLong()) {
                     swipeInputTracker.reset()
                     swipeBlocked = true
                     return false
