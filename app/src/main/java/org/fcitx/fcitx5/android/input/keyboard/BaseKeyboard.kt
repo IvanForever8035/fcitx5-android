@@ -356,6 +356,7 @@ abstract class BaseKeyboard(
     private var swipeLastTime = 0L
     private var swipeStartedAt = 0L
     private var swipeDirectionDecided = false
+    private var swipeVerticalCandidate = false
     private var swipeDeclined = false
     private var swipeClaimed = false
     private var interceptedSwipeEvent = false
@@ -438,6 +439,7 @@ abstract class BaseKeyboard(
         swipeLastTime = 0L
         swipeStartedAt = 0L
         swipeDirectionDecided = false
+        swipeVerticalCandidate = false
         swipeDeclined = false
         swipeClaimed = false
         interceptedSwipeEvent = false
@@ -475,6 +477,11 @@ abstract class BaseKeyboard(
         return dy >= swipeDirectionSlop && dy >= dx * 1.25f && swipeSymbolDirection.checkY(
             (y - swipeStartY).roundToInt()
         )
+    }
+
+    private fun canClaimSwipe(): Boolean {
+        return swipeInputTracker.readyToClaim &&
+                (!swipeVerticalCandidate || swipeInputTracker.hasTwoTurns)
     }
 
     private fun dispatchMotionEventToTarget(
@@ -535,14 +542,11 @@ abstract class BaseKeyboard(
                     val distance = kotlin.math.sqrt(dx * dx + dy * dy)
                     if (distance >= swipeDirectionSlop) {
                         swipeDirectionDecided = true
-                        if (isVerticalSymbolSwipe(x, y)) {
-                            declineSwipe()
-                            return false
-                        }
+                        swipeVerticalCandidate = isVerticalSymbolSwipe(x, y)
                     }
                 }
                 appendSwipePath(x, y, ev.eventTime)
-                if (swipeInputTracker.readyToClaim) {
+                if (canClaimSwipe()) {
                     claimSwipe()
                     interceptedSwipeEvent = true
                     return true
@@ -564,7 +568,7 @@ abstract class BaseKeyboard(
                     return false
                 }
                 appendSwipePath(ev.getX(index), ev.getY(index), ev.eventTime, finish = true)
-                if (!swipeClaimed && swipeInputTracker.readyToClaim) {
+                if (!swipeClaimed && canClaimSwipe()) {
                     claimSwipe()
                     interceptedSwipeEvent = true
                     return true

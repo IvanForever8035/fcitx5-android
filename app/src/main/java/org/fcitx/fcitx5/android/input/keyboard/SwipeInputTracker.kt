@@ -43,6 +43,9 @@ internal class SwipeInputTracker(
     val readyToClaim: Boolean
         get() = isActive && (hasPauseEvidence || turnCount >= 2)
 
+    val hasTwoTurns: Boolean
+        get() = turnCount >= 2
+
     fun start(sample: SwipeInputSample) {
         reset()
         lastPoint = sample
