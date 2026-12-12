@@ -27,7 +27,7 @@ internal class SwipeInputTracker(
     private val turnWindowPx: Float = 24f,
     private val turnThresholdRad: Float = 0.8f,
     private val keySearchRadiusPx: Float = 24f,
-    private val pauseDurationMs: Long = 120L,
+    private val pauseDurationMs: Long = 60L,
     private val pauseMovementPx: Float = 6f,
 ) {
     private val samples = ArrayList<SwipeInputSample>()

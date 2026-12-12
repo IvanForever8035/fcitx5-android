@@ -122,7 +122,7 @@ class SwipeInputTrackerTest {
         tracker.add(point('n', 8f, 4f, 30))
         tracker.add(point('i', 20f, 10f, 80))
         assertFalse(tracker.isActive)
-        tracker.add(point('i', 20f, 10f, 210))
+        tracker.add(point('i', 20f, 10f, 140))
 
         assertTrue(tracker.isActive)
         assertEquals("ni", tracker.takeUndelivered())
