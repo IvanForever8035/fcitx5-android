@@ -349,6 +349,7 @@ abstract class BaseKeyboard(
     private val swipePathSampleStep = dp(8f).coerceAtLeast(1f)
     private val swipeTimeoutMs = 1500L
     private var swipePointerId = MotionEvent.INVALID_POINTER_ID
+    private var swipeStartKey: KeyView? = null
     private var swipeLastX = Float.NaN
     private var swipeLastY = Float.NaN
     private var swipeLastTime = 0L
@@ -428,6 +429,7 @@ abstract class BaseKeyboard(
     private fun resetSwipeState() {
         swipeInputTracker.reset()
         swipePointerId = MotionEvent.INVALID_POINTER_ID
+        swipeStartKey = null
         swipeLastX = Float.NaN
         swipeLastY = Float.NaN
         swipeLastTime = 0L
@@ -458,6 +460,7 @@ abstract class BaseKeyboard(
     private fun claimSwipe(): Boolean {
         if (!swipeClaimed) {
             swipeClaimed = true
+            swipeStartKey?.let { onPopupAction(PopupAction.DismissAction(it.id)) }
             sendPendingSwipeLetters()
         }
         return true
@@ -494,6 +497,7 @@ abstract class BaseKeyboard(
                     return false
                 }
                 swipePointerId = ev.getPointerId(0)
+                swipeStartKey = findTouchTarget(ev, 0)?.view
                 swipeLastX = ev.x
                 swipeLastY = ev.y
                 swipeLastTime = ev.eventTime
