@@ -90,6 +90,7 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
     var onDoubleTapListener: ((View) -> Unit)? = null
     var onRepeatListener: ((View) -> Unit)? = null
     var onGestureListener: OnGestureListener? = null
+    var onCancelListener: ((View) -> Unit)? = null
 
     var soundEffect: InputFeedbacks.SoundEffect = InputFeedbacks.SoundEffect.Standard
 
@@ -246,8 +247,9 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                // Cancellation is not a completed gesture. In particular, a parent
-                // taking ownership must not turn an upward swipe into a key action.
+                // Cancellation is not a completed gesture: clean up previews,
+                // but do not turn an upward swipe into a key action.
+                onCancelListener?.invoke(this)
                 cancelGestures()
                 return true
             }

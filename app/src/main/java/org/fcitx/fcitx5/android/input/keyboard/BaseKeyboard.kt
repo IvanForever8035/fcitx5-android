@@ -146,6 +146,9 @@ abstract class BaseKeyboard(
             is KeyDef.Appearance.Text -> TextKeyView(context, theme, def.appearance)
             is KeyDef.Appearance.Image -> ImageKeyView(context, theme, def.appearance)
         }.apply {
+            onCancelListener = { view ->
+                onPopupAction(PopupAction.DismissAction(view.id))
+            }
             soundEffect = when (def) {
                 is SpaceKey -> InputFeedbacks.SoundEffect.SpaceBar
                 is MiniSpaceKey -> InputFeedbacks.SoundEffect.SpaceBar
@@ -460,7 +463,6 @@ abstract class BaseKeyboard(
     private fun claimSwipe(): Boolean {
         if (!swipeClaimed) {
             swipeClaimed = true
-            swipeStartKey?.let { onPopupAction(PopupAction.DismissAction(it.id)) }
             sendPendingSwipeLetters()
         }
         return true
