@@ -18,17 +18,16 @@ internal data class SwipeInputSample(
  * Turns a finger path into deliberate letter keys.
  *
  * A key is accepted only at the start, at the end, or where the path turns.
- * Turning is measured as the accumulated direction change over a window of
- * the path, so a rounded 90-degree corner counts while a straight line
- * crossing a key does not.
+ * Turning is measured from the two direction vectors around a vertex in a
+ * path window, so small touch jitter does not accumulate into a false turn.
  */
 internal class SwipeInputTracker(
     private val activationKeyCount: Int = 3,
     private val turnWindowPx: Float = 24f,
     private val turnThresholdRad: Float = 0.8f,
-    private val keySearchRadiusPx: Float = 24f,
+    private val turnMinSegmentPx: Float = 8f,
     private val pauseDurationMs: Long = 60L,
-    private val pauseMovementPx: Float = 6f,
+    private val pauseMovementPx: Float = 2f,
 ) {
     private val samples = ArrayList<SwipeInputSample>()
     private val cumulative = ArrayList<Float>()
@@ -45,6 +44,8 @@ internal class SwipeInputTracker(
     private var lastTurnDistance = 0f
     private var turnCount = 0
     private var deliveredLength = 0
+    var activationReason: String? = null
+        private set
 
     var isActive = false
         private set
@@ -68,15 +69,15 @@ internal class SwipeInputTracker(
         accept(sample.key)
     }
 
-    fun add(sample: SwipeInputSample) {
+    fun add(sample: SwipeInputSample, detectPause: Boolean = true) {
         append(sample)
         detectTurn()
-        detectPause(sample)
+        if (detectPause) detectPause(sample)
     }
 
-    fun complete(sample: SwipeInputSample) {
-        add(sample)
-        accept(keyNear(samples.size - 1))
+    fun complete(sample: SwipeInputSample, detectPause: Boolean = true) {
+        add(sample, detectPause)
+        accept(keyNear(samples.lastIndex), "end")
     }
 
     fun takeUndelivered(): String {
@@ -101,6 +102,7 @@ internal class SwipeInputTracker(
         lastTurnDistance = 0f
         turnCount = 0
         deliveredLength = 0
+        activationReason = null
         isActive = false
     }
 
@@ -118,50 +120,41 @@ internal class SwipeInputTracker(
     }
 
     private fun detectTurn() {
-        val end = samples.size - 1
+        val end = samples.lastIndex
         if (end < 2) return
         val endDistance = cumulative[end]
         if (endDistance - lastTurnDistance < turnWindowPx) return
 
-        var start = end
-        while (start > 0 && endDistance - cumulative[start] < turnWindowPx) {
-            start--
-        }
+        var start = end - 1
+        while (start > 0 && endDistance - cumulative[start] < turnWindowPx) start--
         if (end - start < 2) return
 
-        var totalTurn = 0f
         var vertex = -1
         var maxAngle = 0f
-        var previousX = 0f
-        var previousY = 0f
-        var hasPrevious = false
-
-        for (i in start until end) {
-            val dx = samples[i + 1].x - samples[i].x
-            val dy = samples[i + 1].y - samples[i].y
-            val length = sqrt(dx * dx + dy * dy)
-            if (length < 1f) continue
-            val directionX = dx / length
-            val directionY = dy / length
-            if (hasPrevious) {
-                val cosine = (previousX * directionX + previousY * directionY)
-                    .coerceIn(-1f, 1f)
-                val angle = acos(cosine)
-                totalTurn += angle
-                if (angle > maxAngle) {
-                    maxAngle = angle
-                    vertex = i
-                }
+        for (candidate in start + 1 until end) {
+            val firstLength = cumulative[candidate] - cumulative[start]
+            val secondLength = cumulative[end] - cumulative[candidate]
+            if (firstLength < turnMinSegmentPx || secondLength < turnMinSegmentPx) continue
+            val firstX = samples[candidate].x - samples[start].x
+            val firstY = samples[candidate].y - samples[start].y
+            val secondX = samples[end].x - samples[candidate].x
+            val secondY = samples[end].y - samples[candidate].y
+            val firstMagnitude = sqrt(firstX * firstX + firstY * firstY)
+            val secondMagnitude = sqrt(secondX * secondX + secondY * secondY)
+            if (firstMagnitude < turnMinSegmentPx || secondMagnitude < turnMinSegmentPx) continue
+            val cosine = ((firstX * secondX + firstY * secondY) /
+                    (firstMagnitude * secondMagnitude)).coerceIn(-1f, 1f)
+            val angle = acos(cosine)
+            if (angle > maxAngle) {
+                maxAngle = angle
+                vertex = candidate
             }
-            previousX = directionX
-            previousY = directionY
-            hasPrevious = true
         }
 
-        if (totalTurn >= turnThresholdRad && vertex >= 0) {
+        if (maxAngle >= turnThresholdRad && vertex >= 0) {
             lastTurnDistance = endDistance
             turnCount++
-            accept(keyNear(vertex))
+            accept(keyNear(vertex), "turn")
         }
     }
 
@@ -187,39 +180,29 @@ internal class SwipeInputTracker(
             return
         }
         if (sample.timeMs - dwellStartTime >= pauseDurationMs) {
-            accept(key)
+            accept(key, "pause")
             isActive = distinctKeys.size >= activationKeyCount ||
                     (startKey != key && sequence.length >= 2)
+            if (isActive && activationReason == null) activationReason = "pause"
         }
     }
 
-    private fun keyNear(index: Int): Char? {
-        if (samples.isEmpty()) return null
-        val vertex = samples[index.coerceIn(0, samples.size - 1)]
-        var best: Char? = null
-        var bestDistance = Float.MAX_VALUE
-        for (sample in samples) {
-            val key = sample.key ?: continue
-            val dx = sample.x - vertex.x
-            val dy = sample.y - vertex.y
-            val distance = dx * dx + dy * dy
-            if (distance <= keySearchRadiusPx * keySearchRadiusPx && distance < bestDistance) {
-                bestDistance = distance
-                best = key
-            }
-        }
-        return best
-    }
+    private fun keyNear(index: Int): Char? =
+        samples.getOrNull(index)?.key
 
-    private fun accept(key: Char?) {
+    private fun accept(key: Char?, reason: String? = null) {
         if (key == null) return
         if (key == lastAcceptedKey && !keyChangedSinceAccept) return
+        val wasActive = isActive
         sequence.append(key)
         distinctKeys += key
         lastAcceptedKey = key
         keyChangedSinceAccept = false
         if (distinctKeys.size >= activationKeyCount) {
             isActive = true
+        }
+        if (isActive && !wasActive && activationReason == null) {
+            activationReason = reason ?: "turn"
         }
     }
 }

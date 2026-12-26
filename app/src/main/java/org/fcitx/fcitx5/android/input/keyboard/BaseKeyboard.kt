@@ -348,7 +348,11 @@ abstract class BaseKeyboard(
 
     private class TouchTarget(val view: KeyView, val hitRect: Rect)
 
-    private val swipeInputTracker = SwipeInputTracker(pauseMovementPx = dp(6f))
+    private val swipeInputTracker = SwipeInputTracker(
+        turnWindowPx = dp(24f),
+        turnMinSegmentPx = dp(8f),
+        pauseMovementPx = dp(2f)
+    )
     private val swipePathSampleStep = dp(8f).coerceAtLeast(1f)
     private val swipeTimeoutMs = 1500L
     private var swipePointerId = MotionEvent.INVALID_POINTER_ID
@@ -356,6 +360,8 @@ abstract class BaseKeyboard(
     private var swipeLastX = Float.NaN
     private var swipeLastY = Float.NaN
     private var swipeLastTime = 0L
+    private var swipeStartX = 0f
+    private var swipeStartY = 0f
     private var swipeStartedAt = 0L
     private var swipeDeclined = false
     private var swipeClaimed = false
@@ -405,7 +411,13 @@ abstract class BaseKeyboard(
         return text.displayText.singleOrNull()?.takeIf { it.isLetter() }?.lowercaseChar()
     }
 
-    private fun appendSwipePath(x: Float, y: Float, timeMs: Long, finish: Boolean = false) {
+    private fun appendSwipePath(
+        x: Float,
+        y: Float,
+        timeMs: Long,
+        finish: Boolean = false,
+        detectPause: Boolean = true
+    ) {
         if (swipeLastX.isNaN() || swipeLastY.isNaN()) return
         val dx = x - swipeLastX
         val dy = y - swipeLastY
@@ -419,14 +431,40 @@ abstract class BaseKeyboard(
                     swipeLastY + dy * fraction,
                     swipeLastTime + ((timeMs - swipeLastTime) * fraction).toLong(),
                     letterAt(swipeLastX + dx * fraction, swipeLastY + dy * fraction)
-                )
+                ),
+                detectPause = detectPause
             )
         }
         val sample = SwipeInputSample(x, y, timeMs, letterAt(x, y))
-        if (finish) swipeInputTracker.complete(sample) else swipeInputTracker.add(sample)
+        if (finish) swipeInputTracker.complete(sample, detectPause)
+        else swipeInputTracker.add(sample, detectPause)
         swipeLastX = x
         swipeLastY = y
         swipeLastTime = timeMs
+    }
+
+    private fun isVerticalSymbolCandidate(x: Float, y: Float): Boolean {
+        val key = swipeStartKey ?: return false
+        if (swipeSymbolDirection == SwipeSymbolDirection.Disabled || !key.swipeEnabled) return false
+        val dx = x - swipeStartX
+        val dy = y - swipeStartY
+        val directionMatches = when (swipeSymbolDirection) {
+            SwipeSymbolDirection.Up -> dy < 0f
+            SwipeSymbolDirection.Down -> dy > 0f
+            SwipeSymbolDirection.Disabled -> false
+        }
+        return directionMatches && dy.absoluteValue > 0f &&
+                dx.absoluteValue <= dy.absoluteValue * 0.5f
+    }
+
+    private fun declineForSymbolIfReady(x: Float, y: Float): Boolean {
+        if (!isVerticalSymbolCandidate(x, y)) return false
+        val dx = x - swipeStartX
+        val dy = y - swipeStartY
+        if (!swipeSymbolDirection.checkY((dy / inputSwipeThreshold).toInt())) return false
+        Timber.d("Swipe declined: symbol direction dx=%.1f dy=%.1f", dx, dy)
+        declineSwipe()
+        return true
     }
 
     private fun resetSwipeState() {
@@ -453,8 +491,10 @@ abstract class BaseKeyboard(
         val letters = swipeInputTracker.takeUndelivered()
         if (letters.isEmpty()) return
         Timber.d(
-            "Swipe input letters=%s elapsedMs=%d",
+            "Swipe input letters=%s reason=%s turns=%d elapsedMs=%d",
             letters,
+            swipeInputTracker.activationReason ?: "end",
+            swipeInputTracker.turns,
             SystemClock.elapsedRealtime() - swipeStartedAt
         )
         letters.forEach { onAction(KeyAction.FcitxKeyAction(it.toString())) }
@@ -502,6 +542,8 @@ abstract class BaseKeyboard(
                 swipeStartKey = findTouchTarget(ev, 0)?.view
                 swipeLastX = ev.x
                 swipeLastY = ev.y
+                swipeStartX = ev.x
+                swipeStartY = ev.y
                 swipeLastTime = ev.eventTime
                 swipeStartedAt = SystemClock.elapsedRealtime()
                 swipeInputTracker.start(SwipeInputSample(ev.x, ev.y, ev.eventTime, key))
@@ -524,8 +566,14 @@ abstract class BaseKeyboard(
                 }
                 val x = ev.getX(index)
                 val y = ev.getY(index)
-                appendSwipePath(x, y, ev.eventTime)
-                if (swipeInputTracker.isActive) {
+                if (declineForSymbolIfReady(x, y)) return false
+                appendSwipePath(
+                    x,
+                    y,
+                    ev.eventTime,
+                    detectPause = !isVerticalSymbolCandidate(x, y)
+                )
+                if (swipeInputTracker.isActive && !isVerticalSymbolCandidate(x, y)) {
                     claimSwipe()
                     interceptedSwipeEvent = true
                     return true
@@ -546,8 +594,18 @@ abstract class BaseKeyboard(
                     resetSwipeState()
                     return false
                 }
-                appendSwipePath(ev.getX(index), ev.getY(index), ev.eventTime, finish = true)
-                if (!swipeClaimed && swipeInputTracker.isActive) {
+                val x = ev.getX(index)
+                val y = ev.getY(index)
+                appendSwipePath(
+                    x,
+                    y,
+                    ev.eventTime,
+                    finish = true,
+                    detectPause = false
+                )
+                if (!swipeClaimed && swipeInputTracker.isActive &&
+                    !isVerticalSymbolCandidate(x, y)
+                ) {
                     claimSwipe()
                     interceptedSwipeEvent = true
                     return true

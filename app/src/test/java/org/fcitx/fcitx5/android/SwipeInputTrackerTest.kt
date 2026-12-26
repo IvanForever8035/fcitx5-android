@@ -43,6 +43,44 @@ class SwipeInputTrackerTest {
     }
 
     @Test
+    fun jitteredStraightVerticalPathDoesNotCountAsTurn() {
+        val offsets = listOf(0f, 1f, -1f, 1f, -1f, 0f, 1f, -1f, 0f)
+        val tracker = SwipeInputTracker(turnWindowPx = 24f, turnMinSegmentPx = 8f)
+        tracker.start(point('q', offsets[0], 0f))
+        for (i in 1 until offsets.size) {
+            tracker.add(point('w', offsets[i], i * 8f))
+        }
+        tracker.complete(point('y', offsets.last(), 64f))
+
+        assertEquals(0, tracker.turns)
+        assertFalse(tracker.isActive)
+    }
+
+    @Test
+    fun endpointInGapDoesNotBorrowPreviousKey() {
+        val tracker = SwipeInputTracker()
+        tracker.start(point('n', 0f, 0f))
+        tracker.add(point('j', 8f, 0f))
+        tracker.complete(point(null, 16f, 0f))
+
+        assertEquals("n", tracker.recognizedSequence)
+        assertFalse(tracker.isActive)
+    }
+
+    @Test
+    fun slowMovementDoesNotCountAsPause() {
+        val tracker = SwipeInputTracker(pauseMovementPx = 2f)
+        tracker.start(point('n', 0f, 0f, 0))
+        tracker.add(point('i', 10f, 0f, 20))
+        tracker.add(point('i', 13f, 0f, 50))
+        tracker.add(point('i', 16f, 0f, 80))
+        tracker.add(point('i', 19f, 0f, 110))
+
+        assertFalse(tracker.isActive)
+        assertEquals("n", tracker.recognizedSequence)
+    }
+
+    @Test
     fun oneClearTurnIsEnoughForThreeLetters() {
         val path = listOf(
             point('n', 0f, 0f),
