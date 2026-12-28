@@ -62,6 +62,9 @@ internal class SwipeInputTracker(
     val hasCrossedDifferentKey: Boolean
         get() = samples.any { it.key != null && it.key != startKey }
 
+    val pauseDeadlineMs: Long?
+        get() = dwellKey?.let { dwellStartTime + pauseDurationMs }
+
     fun start(sample: SwipeInputSample) {
         reset()
         startKey = sample.key
@@ -77,17 +80,23 @@ internal class SwipeInputTracker(
 
     fun add(sample: SwipeInputSample, confirmPause: Boolean = true) {
         addPathSample(sample)
-        val key = pausedKey(sample)
-        if (confirmPause && key != null) acceptPause(key)
+        updateDwell(sample)
+        if (confirmPause) pausedKeyAt(sample.timeMs)?.let(::acceptPause)
     }
 
     fun complete(sample: SwipeInputSample, requirePause: Boolean = false): Boolean {
         addPathSample(sample)
-        val key = pausedKey(sample)
-        if (key != null) acceptPause(key)
+        updateDwell(sample)
+        val paused = confirmDwell(sample.timeMs, requiredForClaim = requirePause)
         accept(sample.key, "end")
-        if (requirePause && key == null) return false
-        if (requirePause && isActive) activationReason = "pause"
+        return if (requirePause) paused else isActive
+    }
+
+    // Time can advance without a new touch sample while the finger is still.
+    fun confirmDwell(timeMs: Long, requiredForClaim: Boolean = true): Boolean {
+        val key = pausedKeyAt(timeMs) ?: return false
+        acceptPause(key)
+        if (requiredForClaim && isActive) activationReason = "pause"
         return isActive
     }
 
@@ -169,11 +178,11 @@ internal class SwipeInputTracker(
         }
     }
 
-    private fun pausedKey(sample: SwipeInputSample): Char? {
+    private fun updateDwell(sample: SwipeInputSample) {
         val key = sample.key
         if (key == null || key == startKey) {
             dwellKey = null
-            return null
+            return
         }
         val dx = sample.x - dwellStartX
         val dy = sample.y - dwellStartY
@@ -182,10 +191,11 @@ internal class SwipeInputTracker(
             dwellStartX = sample.x
             dwellStartY = sample.y
             dwellStartTime = sample.timeMs
-            return null
         }
-        return key.takeIf { sample.timeMs - dwellStartTime >= pauseDurationMs }
     }
+
+    private fun pausedKeyAt(timeMs: Long): Char? =
+        dwellKey?.takeIf { timeMs - dwellStartTime >= pauseDurationMs }
 
     private fun acceptPause(key: Char) {
         accept(key, "pause")

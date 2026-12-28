@@ -9,6 +9,7 @@ import org.fcitx.fcitx5.android.input.keyboard.SwipeInputSample
 import org.fcitx.fcitx5.android.input.keyboard.SwipeInputTracker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -167,6 +168,54 @@ class SwipeInputTrackerTest {
 
         assertTrue(tracker.isActive)
         assertEquals("ni", tracker.takeUndelivered())
+    }
+
+    @Test
+    fun verticalPauseConfirmsWhileFingerIsStillDown() {
+        val tracker = SwipeInputTracker()
+        tracker.start(point('h', 0f, 48f, 0))
+        tracker.add(point('y', 0f, 0f, 40), confirmPause = false)
+
+        assertEquals(100L, tracker.pauseDeadlineMs)
+        assertFalse(tracker.confirmDwell(99))
+        assertTrue(tracker.confirmDwell(100))
+        assertEquals("pause", tracker.activationReason)
+        assertEquals(2, tracker.sampleCount)
+        assertEquals("hy", tracker.takeUndelivered())
+
+        tracker.complete(point('y', 0f, 0f, 130))
+        assertEquals("", tracker.takeUndelivered())
+    }
+
+    @Test
+    fun movingWithinTheSecondKeyRestartsTheDwellDeadline() {
+        val tracker = SwipeInputTracker()
+        tracker.start(point('h', 0f, 48f, 0))
+        tracker.add(point('y', 0f, 0f, 40), confirmPause = false)
+        tracker.add(point('y', 0f, -1f, 70), confirmPause = false)
+        assertEquals(100L, tracker.pauseDeadlineMs)
+
+        tracker.add(point('y', 0f, -4f, 95), confirmPause = false)
+        assertEquals(155L, tracker.pauseDeadlineMs)
+        assertFalse(tracker.confirmDwell(100))
+        assertTrue(tracker.confirmDwell(155))
+    }
+
+    @Test
+    fun leavingTheLetterOrResettingClearsPendingDwell() {
+        val tracker = SwipeInputTracker()
+        tracker.start(point('h', 0f, 48f, 0))
+        tracker.add(point('y', 0f, 0f, 40), confirmPause = false)
+        tracker.add(point(null, 0f, -8f, 90), confirmPause = false)
+        assertNull(tracker.pauseDeadlineMs)
+        assertFalse(tracker.confirmDwell(100))
+
+        tracker.add(point('y', 0f, 0f, 120), confirmPause = false)
+        assertEquals(180L, tracker.pauseDeadlineMs)
+        tracker.reset()
+        assertNull(tracker.pauseDeadlineMs)
+        assertFalse(tracker.confirmDwell(180))
+        assertEquals("", tracker.takeUndelivered())
     }
 
     @Test

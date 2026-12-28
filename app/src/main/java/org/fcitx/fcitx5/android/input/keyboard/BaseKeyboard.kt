@@ -366,6 +366,9 @@ abstract class BaseKeyboard(
     private var swipeDeclined = false
     private var swipeClaimed = false
     private var interceptedSwipeEvent = false
+    private var dispatchingSwipeCancel = false
+    private var scheduledSwipePauseMs: Long? = null
+    private val swipePauseCheck = Runnable { claimTimedSwipePause() }
 
     /**
      * HashMap of [PointerId (Int)][MotionEvent.getPointerId] to [TouchTarget]
@@ -440,7 +443,7 @@ abstract class BaseKeyboard(
         val shouldClaim = if (finish) {
             swipeInputTracker.complete(sample, requirePause = symbolCandidate)
         } else {
-            // Keep the original key's symbol gesture alive until release.
+            // Defer vertical candidates to the dwell timer or release check.
             swipeInputTracker.add(sample, confirmPause = !symbolCandidate)
             swipeInputTracker.isActive && !symbolCandidate
         }
@@ -464,15 +467,64 @@ abstract class BaseKeyboard(
                 dx.absoluteValue <= dy.absoluteValue * 0.5f
     }
 
-    private fun swipeExpired(): Boolean {
-        val elapsedMs = SystemClock.elapsedRealtime() - swipeStartedAt
+    private fun swipeExpired(nowMs: Long = SystemClock.uptimeMillis()): Boolean {
+        val elapsedMs = nowMs - swipeStartedAt
         return elapsedMs >= swipeTimeoutMs ||
                 swipeStartKey?.hasDispatchedLongPress == true ||
                 (elapsedMs >= CustomGestureView.longPressDelay.toLong() &&
                         !swipeInputTracker.hasCrossedDifferentKey)
     }
 
+    private fun scheduleSwipePause() {
+        val deadline = swipeInputTracker.pauseDeadlineMs
+        if (deadline == scheduledSwipePauseMs) return
+        cancelSwipePause()
+        if (deadline != null && deadline - swipeStartedAt < swipeTimeoutMs) {
+            val delayMs = (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L)
+            if (postDelayed(swipePauseCheck, delayMs)) scheduledSwipePauseMs = deadline
+        }
+    }
+
+    private fun cancelSwipePause() {
+        if (scheduledSwipePauseMs == null) return
+        removeCallbacks(swipePauseCheck)
+        scheduledSwipePauseMs = null
+    }
+
+    private fun claimTimedSwipePause() {
+        val deadline = scheduledSwipePauseMs ?: return
+        scheduledSwipePauseMs = null
+        if (!isAttachedToWindow || vivoKeypressWorkaround || swipeDeclined || swipeClaimed ||
+            swipePointerId == MotionEvent.INVALID_POINTER_ID
+        ) return
+
+        val nowMs = SystemClock.uptimeMillis()
+        if (swipeExpired(nowMs)) {
+            declineSwipe()
+            return
+        }
+        if (nowMs < deadline) {
+            scheduleSwipePause()
+            return
+        }
+        if (!swipeInputTracker.confirmDwell(nowMs)) return
+
+        // Clear the ViewGroup's child touch target so UP cannot also emit a symbol.
+        val cancel = MotionEvent.obtain(
+            swipeStartedAt, nowMs, MotionEvent.ACTION_CANCEL, swipeLastX, swipeLastY, 0
+        )
+        dispatchingSwipeCancel = true
+        try {
+            super.dispatchTouchEvent(cancel)
+        } finally {
+            dispatchingSwipeCancel = false
+            cancel.recycle()
+        }
+        claimSwipe()
+    }
+
     private fun resetSwipeState() {
+        cancelSwipePause()
         swipeInputTracker.reset()
         swipePointerId = MotionEvent.INVALID_POINTER_ID
         swipeStartKey = null
@@ -486,6 +538,7 @@ abstract class BaseKeyboard(
     }
 
     private fun declineSwipe() {
+        cancelSwipePause()
         swipeInputTracker.reset()
         swipeDeclined = true
         swipeClaimed = false
@@ -500,17 +553,17 @@ abstract class BaseKeyboard(
             letters,
             swipeInputTracker.activationReason ?: "end",
             swipeInputTracker.turns,
-            SystemClock.elapsedRealtime() - swipeStartedAt
+            SystemClock.uptimeMillis() - swipeStartedAt
         )
         letters.forEach { onAction(KeyAction.FcitxKeyAction(it.toString())) }
     }
 
-    private fun claimSwipe(): Boolean {
+    private fun claimSwipe() {
         if (!swipeClaimed) {
+            cancelSwipePause()
             swipeClaimed = true
             sendPendingSwipeLetters()
         }
-        return true
     }
 
     private fun dispatchMotionEventToTarget(
@@ -531,6 +584,7 @@ abstract class BaseKeyboard(
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (dispatchingSwipeCancel) return false
         // Keep the custom dispatch path for devices that need the Vivo workaround.
         if (vivoKeypressWorkaround) {
             return ev.actionMasked == MotionEvent.ACTION_DOWN
@@ -550,7 +604,7 @@ abstract class BaseKeyboard(
                 swipeStartX = ev.x
                 swipeStartY = ev.y
                 swipeLastTime = ev.eventTime
-                swipeStartedAt = SystemClock.elapsedRealtime()
+                swipeStartedAt = ev.downTime
                 swipeInputTracker.start(SwipeInputSample(ev.x, ev.y, ev.eventTime, key))
             }
             MotionEvent.ACTION_MOVE -> {
@@ -572,6 +626,7 @@ abstract class BaseKeyboard(
                     interceptedSwipeEvent = true
                     return true
                 }
+                scheduleSwipePause()
             }
             MotionEvent.ACTION_POINTER_DOWN,
             MotionEvent.ACTION_POINTER_UP -> {
@@ -752,6 +807,11 @@ abstract class BaseKeyboard(
 
     open fun onInputMethodUpdate(ime: InputMethodEntry) {
         // do nothing by default
+    }
+
+    override fun onDetachedFromWindow() {
+        resetSwipeState()
+        super.onDetachedFromWindow()
     }
 
     open fun onDetach() {
