@@ -69,15 +69,26 @@ internal class SwipeInputTracker(
         accept(sample.key)
     }
 
-    fun add(sample: SwipeInputSample, detectPause: Boolean = true) {
+    // Interpolated samples describe the path, but are not evidence of a pause.
+    fun addPathSample(sample: SwipeInputSample) {
         append(sample)
         detectTurn()
-        if (detectPause) detectPause(sample)
     }
 
-    fun complete(sample: SwipeInputSample, detectPause: Boolean = true) {
-        add(sample, detectPause)
-        accept(keyNear(samples.lastIndex), "end")
+    fun add(sample: SwipeInputSample, confirmPause: Boolean = true) {
+        addPathSample(sample)
+        val key = pausedKey(sample)
+        if (confirmPause && key != null) acceptPause(key)
+    }
+
+    fun complete(sample: SwipeInputSample, requirePause: Boolean = false): Boolean {
+        addPathSample(sample)
+        val key = pausedKey(sample)
+        if (key != null) acceptPause(key)
+        accept(sample.key, "end")
+        if (requirePause && key == null) return false
+        if (requirePause && isActive) activationReason = "pause"
+        return isActive
     }
 
     fun takeUndelivered(): String {
@@ -158,32 +169,29 @@ internal class SwipeInputTracker(
         }
     }
 
-    private fun detectPause(sample: SwipeInputSample) {
+    private fun pausedKey(sample: SwipeInputSample): Char? {
         val key = sample.key
         if (key == null || key == startKey) {
             dwellKey = null
-            return
+            return null
         }
-        if (dwellKey != key) {
+        val dx = sample.x - dwellStartX
+        val dy = sample.y - dwellStartY
+        if (dwellKey != key || dx * dx + dy * dy > pauseMovementPx * pauseMovementPx) {
             dwellKey = key
             dwellStartX = sample.x
             dwellStartY = sample.y
             dwellStartTime = sample.timeMs
-            return
+            return null
         }
-        val dx = sample.x - dwellStartX
-        val dy = sample.y - dwellStartY
-        if (dx * dx + dy * dy > pauseMovementPx * pauseMovementPx) {
-            dwellStartX = sample.x
-            dwellStartY = sample.y
-            dwellStartTime = sample.timeMs
-            return
-        }
-        if (sample.timeMs - dwellStartTime >= pauseDurationMs) {
-            accept(key, "pause")
-            isActive = distinctKeys.size >= activationKeyCount ||
-                    (startKey != key && sequence.length >= 2)
-            if (isActive && activationReason == null) activationReason = "pause"
+        return key.takeIf { sample.timeMs - dwellStartTime >= pauseDurationMs }
+    }
+
+    private fun acceptPause(key: Char) {
+        accept(key, "pause")
+        if (!isActive && sequence.length >= 2) {
+            isActive = true
+            activationReason = "pause"
         }
     }
 

@@ -416,31 +416,38 @@ abstract class BaseKeyboard(
         y: Float,
         timeMs: Long,
         finish: Boolean = false,
-        detectPause: Boolean = true
-    ) {
-        if (swipeLastX.isNaN() || swipeLastY.isNaN()) return
+        symbolCandidate: Boolean = false
+    ): Boolean {
+        if (swipeLastX.isNaN() || swipeLastY.isNaN()) return false
         val dx = x - swipeLastX
         val dy = y - swipeLastY
         val distance = kotlin.math.sqrt(dx * dx + dy * dy)
         val steps = (distance / swipePathSampleStep).toInt().coerceAtLeast(1)
         for (step in 1 until steps) {
             val fraction = step.toFloat() / steps
-            swipeInputTracker.add(
+            val sampleX = swipeLastX + dx * fraction
+            val sampleY = swipeLastY + dy * fraction
+            swipeInputTracker.addPathSample(
                 SwipeInputSample(
-                    swipeLastX + dx * fraction,
-                    swipeLastY + dy * fraction,
+                    sampleX,
+                    sampleY,
                     swipeLastTime + ((timeMs - swipeLastTime) * fraction).toLong(),
-                    letterAt(swipeLastX + dx * fraction, swipeLastY + dy * fraction)
-                ),
-                detectPause = detectPause
+                    letterAt(sampleX, sampleY)
+                )
             )
         }
         val sample = SwipeInputSample(x, y, timeMs, letterAt(x, y))
-        if (finish) swipeInputTracker.complete(sample, detectPause)
-        else swipeInputTracker.add(sample, detectPause)
+        val shouldClaim = if (finish) {
+            swipeInputTracker.complete(sample, requirePause = symbolCandidate)
+        } else {
+            // Keep the original key's symbol gesture alive until release.
+            swipeInputTracker.add(sample, confirmPause = !symbolCandidate)
+            swipeInputTracker.isActive && !symbolCandidate
+        }
         swipeLastX = x
         swipeLastY = y
         swipeLastTime = timeMs
+        return shouldClaim
     }
 
     private fun isVerticalSymbolCandidate(x: Float, y: Float): Boolean {
@@ -457,14 +464,12 @@ abstract class BaseKeyboard(
                 dx.absoluteValue <= dy.absoluteValue * 0.5f
     }
 
-    private fun declineForSymbolIfReady(x: Float, y: Float): Boolean {
-        if (!isVerticalSymbolCandidate(x, y)) return false
-        val dx = x - swipeStartX
-        val dy = y - swipeStartY
-        if (!swipeSymbolDirection.checkY((dy / inputSwipeThreshold).toInt())) return false
-        Timber.d("Swipe declined: symbol direction dx=%.1f dy=%.1f", dx, dy)
-        declineSwipe()
-        return true
+    private fun swipeExpired(): Boolean {
+        val elapsedMs = SystemClock.elapsedRealtime() - swipeStartedAt
+        return elapsedMs >= swipeTimeoutMs ||
+                swipeStartKey?.hasDispatchedLongPress == true ||
+                (elapsedMs >= CustomGestureView.longPressDelay.toLong() &&
+                        !swipeInputTracker.hasCrossedDifferentKey)
     }
 
     private fun resetSwipeState() {
@@ -550,12 +555,7 @@ abstract class BaseKeyboard(
             }
             MotionEvent.ACTION_MOVE -> {
                 if (swipeDeclined) return false
-                val elapsedMs = SystemClock.elapsedRealtime() - swipeStartedAt
-                if (elapsedMs >= swipeTimeoutMs ||
-                    swipeStartKey?.hasDispatchedLongPress == true ||
-                    (elapsedMs >= CustomGestureView.longPressDelay.toLong() &&
-                            !swipeInputTracker.hasCrossedDifferentKey)
-                ) {
+                if (swipeExpired()) {
                     declineSwipe()
                     return false
                 }
@@ -566,14 +566,8 @@ abstract class BaseKeyboard(
                 }
                 val x = ev.getX(index)
                 val y = ev.getY(index)
-                if (declineForSymbolIfReady(x, y)) return false
-                appendSwipePath(
-                    x,
-                    y,
-                    ev.eventTime,
-                    detectPause = !isVerticalSymbolCandidate(x, y)
-                )
-                if (swipeInputTracker.isActive && !isVerticalSymbolCandidate(x, y)) {
+                val symbolCandidate = isVerticalSymbolCandidate(x, y)
+                if (appendSwipePath(x, y, ev.eventTime, symbolCandidate = symbolCandidate)) {
                     claimSwipe()
                     interceptedSwipeEvent = true
                     return true
@@ -585,7 +579,7 @@ abstract class BaseKeyboard(
                 return swipeClaimed
             }
             MotionEvent.ACTION_UP -> {
-                if (swipeDeclined) {
+                if (swipeDeclined || swipeExpired()) {
                     resetSwipeState()
                     return false
                 }
@@ -596,30 +590,25 @@ abstract class BaseKeyboard(
                 }
                 val x = ev.getX(index)
                 val y = ev.getY(index)
-                appendSwipePath(
-                    x,
-                    y,
-                    ev.eventTime,
-                    finish = true,
-                    detectPause = false
-                )
-                if (!swipeClaimed && swipeInputTracker.isActive &&
-                    !isVerticalSymbolCandidate(x, y)
-                ) {
+                val symbolCandidate = isVerticalSymbolCandidate(x, y)
+                if (appendSwipePath(x, y, ev.eventTime, finish = true, symbolCandidate = symbolCandidate)) {
                     claimSwipe()
                     interceptedSwipeEvent = true
                     return true
                 }
-                if (!swipeClaimed) {
+                val dy = y - swipeStartY
+                if (symbolCandidate && swipeSymbolDirection.checkY((dy / inputSwipeThreshold).toInt())) {
+                    Timber.d("Swipe declined: symbol direction dx=%.1f dy=%.1f", x - swipeStartX, dy)
+                } else {
                     Timber.d(
                         "Swipe not claimed samples=%d turns=%d letters=%s",
                         swipeInputTracker.sampleCount,
                         swipeInputTracker.turns,
                         swipeInputTracker.recognizedSequence
                     )
-                    resetSwipeState()
                 }
-                return swipeClaimed
+                resetSwipeState()
+                return false
             }
             MotionEvent.ACTION_CANCEL -> resetSwipeState()
         }

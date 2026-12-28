@@ -100,13 +100,16 @@ class SwipeInputTrackerTest {
 
     @Test
     fun smoothNinetyDegreeArcCountsAsATurn() {
+        // Approach and leave the rounded corner along its tangents.
         val path = listOf(
-            point('n', 24f, 0f),
-            point('j', 23f, 8f),
-            point('j', 20f, 15f),
-            point('i', 15f, 20f),
-            point('i', 8f, 23f),
-            point('h', 0f, 24f),
+            point('n', 0f, 0f),
+            point('j', 8f, 0f),
+            point('i', 16f, 0f),
+            point('i', 20f, 1f),
+            point('i', 23f, 4f),
+            point('i', 24f, 8f),
+            point('h', 24f, 16f),
+            point('h', 24f, 24f),
         )
         val tracker = trackerWith(path)
 
@@ -164,6 +167,58 @@ class SwipeInputTrackerTest {
 
         assertTrue(tracker.isActive)
         assertEquals("ni", tracker.takeUndelivered())
+    }
+
+    @Test
+    fun verticalPauseClaimsOnReleaseWithoutAnotherMove() {
+        val tracker = SwipeInputTracker()
+        tracker.start(point('h', 0f, 48f, 0))
+        tracker.add(point('y', 0f, 0f, 40), confirmPause = false)
+        assertFalse(tracker.isActive)
+
+        assertTrue(tracker.complete(point('y', 1f, 0f, 100), requirePause = true))
+        assertEquals("pause", tracker.activationReason)
+        assertEquals("hy", tracker.takeUndelivered())
+    }
+
+    @Test
+    fun verticalFlickWithoutEnoughDwellDoesNotClaim() {
+        val tracker = SwipeInputTracker()
+        tracker.start(point('h', 0f, 48f, 0))
+        tracker.add(point('y', 0f, 0f, 40), confirmPause = false)
+
+        assertFalse(tracker.complete(point('y', 0f, 0f, 99), requirePause = true))
+    }
+
+    @Test
+    fun verticalReleaseAfterMovingAgainDoesNotUseEarlierPause() {
+        val tracker = SwipeInputTracker()
+        tracker.start(point('h', 0f, 48f, 0))
+        tracker.add(point('y', 0f, 0f, 40), confirmPause = false)
+        tracker.add(point('y', 0f, 0f, 110), confirmPause = false)
+        assertFalse(tracker.isActive)
+
+        assertFalse(tracker.complete(point('y', 0f, -4f, 120), requirePause = true))
+    }
+
+    @Test
+    fun interpolatedPathSamplesDoNotStartDwell() {
+        val tracker = SwipeInputTracker()
+        tracker.start(point('h', 0f, 48f, 0))
+        tracker.addPathSample(point('y', 0f, 1f, 40))
+
+        assertFalse(tracker.complete(point('y', 0f, 0f, 100), requirePause = true))
+    }
+
+    @Test
+    fun diagonalPauseClaimsOnReleaseWithoutAnotherMove() {
+        val tracker = SwipeInputTracker()
+        tracker.start(point('h', 0f, 48f, 0))
+        tracker.add(point('u', 40f, 0f, 40))
+        assertFalse(tracker.isActive)
+
+        assertTrue(tracker.complete(point('u', 40f, 0f, 100)))
+        assertEquals("hu", tracker.takeUndelivered())
     }
 
     @Test
