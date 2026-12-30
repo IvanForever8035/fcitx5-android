@@ -23,6 +23,7 @@ import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView.GestureType
 import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView.OnGestureListener
+import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView.SwipeAxis
 import org.fcitx.fcitx5.android.input.popup.PopupAction
 import org.fcitx.fcitx5.android.input.popup.PopupActionListener
 import splitties.dimensions.dp
@@ -161,23 +162,43 @@ abstract class BaseKeyboard(
                 swipeEnabled = spaceSwipeMoveCursor.getValue()
                 swipeRepeatEnabled = true
                 swipeThresholdX = selectionSwipeThreshold
-                swipeThresholdY = disabledSwipeThreshold
+                swipeThresholdY = selectionSwipeThreshold
+                var downX = 0f
+                var downY = 0f
+                var swipeAxis: SwipeAxis? = null
                 onGestureListener = OnGestureListener { view, event ->
                     when (event.type) {
-                        GestureType.Move -> when (val count = event.countX) {
-                            0 -> false
-                            else -> {
-                                val sym =
-                                    if (count > 0) FcitxKeyMapping.FcitxKey_Right else FcitxKeyMapping.FcitxKey_Left
-                                val action = KeyAction.SymAction(KeySym(sym), KeyStates.Virtual)
-                                repeat(count.absoluteValue) {
-                                    onAction(action)
-                                    if (hapticOnRepeat) InputFeedbacks.hapticFeedback(view)
-                                }
-                                true
-                            }
+                        GestureType.Down -> {
+                            downX = event.x
+                            downY = event.y
+                            swipeAxis = null
+                            false
                         }
-                        else -> false
+                        GestureType.Move -> {
+                            if (event.countX == 0 && event.countY == 0) return@OnGestureListener false
+                            // Lock to the dominant axis on the first step, even if the swipe later bends.
+                            if (swipeAxis == null) {
+                                val dx = (event.x - downX).absoluteValue
+                                val dy = (event.y - downY).absoluteValue
+                                swipeAxis = if (dx >= dy) SwipeAxis.X else SwipeAxis.Y
+                            }
+                            val horizontal = swipeAxis == SwipeAxis.X
+                            val count = if (horizontal) event.countX else event.countY
+                            if (count == 0) return@OnGestureListener false
+                            val sym = when {
+                                horizontal && count > 0 -> FcitxKeyMapping.FcitxKey_Right
+                                horizontal -> FcitxKeyMapping.FcitxKey_Left
+                                count > 0 -> FcitxKeyMapping.FcitxKey_Down
+                                else -> FcitxKeyMapping.FcitxKey_Up
+                            }
+                            val action = KeyAction.SymAction(KeySym(sym), KeyStates.Virtual)
+                            repeat(count.absoluteValue) {
+                                onAction(action)
+                                if (hapticOnRepeat) InputFeedbacks.hapticFeedback(view)
+                            }
+                            true
+                        }
+                        GestureType.Up -> false
                     }
                 }
             } else if (def is BackspaceKey) {
