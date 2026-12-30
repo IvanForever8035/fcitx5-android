@@ -52,7 +52,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 180
     env:
       # Fallbacks for runs that do not provide inputs (push builds).
